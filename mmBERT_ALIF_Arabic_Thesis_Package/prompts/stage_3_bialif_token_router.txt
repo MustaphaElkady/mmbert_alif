@@ -1,0 +1,32 @@
+# STAGE 3 PROMPT FOR ANTIGRAVITY — Mid-Network Bidirectional ALIF Spike-Driven Token Router with Residual Bypass
+
+Continue building our `mmBERT` + ALIF Arabic NLP thesis repository by implementing **Stage 3: Mid-Network Bidirectional ALIF Spike-Driven Token Router** for long-context Arabic inputs (`2048–4096` tokens) on Kaggle GPU T4 x2.
+
+### Core Architectural Requirement (Residual Bypass — Do NOT Break Sequence Alignment)
+We want to reduce quadratic Global Attention FLOPs in the upper half of `mmbert-base` (layers 12–22) by 40–60% **without dropping token positions needed for token-level NER or QA span prediction**.
+
+1. **Bidirectional ALIF Token Router (`src/models/snn/bialif_router.py`):**
+   - Inserted immediately after intermediate encoder layer `split_layer = 11` (configurable, 0-indexed layer 10).
+   - Sweeps intermediate hidden states `H_mid` `[B, N, D]` forward and backward with ALIF dynamics; combines forward/backward membrane potentials to emit binary routing spikes `m_i ∈ {0, 1}` (always force special tokens like `[CLS]`, `[SEP]`, and question tokens in QA to `m_i = 1` via a `protected_mask` so the question is never pruned).
+   - **Spike-Rate Budget Loss:** Add `L_rate = lambda_rate * ((mean_keep_rate - target_tau) ** 2)` where `target_tau ∈ {0.4, 0.6, 0.8}` is configurable, plus optional annealed `lambda_rate` warmup during epoch 1.
+   - **Differentiable Routing & True Compute Savings:**
+     - *During training:* Support both (a) **true packed gathering** (gather selected tokens `m_i == 1`, pass compact tensor `[B, M, D]` with adjusted RoPE `position_ids` through layers 12–22, multiply by straight-through gate `m_ste`, and scatter-add back with residual bypass for unselected tokens `m_i == 0`), and (b) a debug soft-mask mode to verify gradient correctness.
+     - *CRITICAL RoPE Detail:* Because `mmBERT` (ModernBERT) uses **Rotary Position Embeddings (RoPE)**, when packing only selected tokens `idx` into layers 12–22, you **MUST pass their original `position_ids[:, idx]`** into the upper layers so relative distances between surviving Arabic anchor tokens remain exact!
+     - *Residual Bypass for Pruned Tokens (`m_i == 0`):* Pass unselected tokens through a lightweight LayerNorm + residual skip (or tiny bottleneck projection) and re-insert them at their exact original indices `[B, N, D]` after layer 22 before feeding the final head.
+
+2. **Matched Continuous Router Control (`src/models/snn/continuous_router.py`):**
+   - Implement a **parameter-matched `Top-k MLP / Gumbel-Sigmoid` Token Router** placed at the exact same `split_layer = 11`, using the exact same `protected_mask`, packed RoPE gathering, Residual Bypass, and target keep-rate `target_tau`.
+   - Also allow a static-threshold **`Bi-LIF Router` (`gamma = 0`)** ablation to prove that ALIF spike-frequency adaptation reduces token clustering (measure **Selected-Token Spatial Dispersion / Adjacency Rate** — i.e., fraction of adjacent selected tokens).
+
+3. **Long-Context Training & Profiling (`src/train_stage3.py`):**
+   - Run on `TyDi QA (Arabic Primary Task)` and `ArabicaQA` at `max_len = 2048` (and eval at `4096`) on Kaggle T4 x2 (`torchrun --nproc_per_node=2`, FP16, SDPA, frozen embeddings, gradient checkpointing, `batch_size=2` per GPU, `grad_accum=8`).
+   - Implement `src/metrics/efficiency_profiler.py` to measure:
+     - Actual upper-layer FLOPs reduction (%)
+     - Wall-clock inference latency (ms/doc) and peak VRAM on T4 across `tau ∈ {0.4, 0.6, 0.8, 1.0}`
+     - Actual empirical keep-rate & token adjacency/clustering rate (to quantify ALIF's refractoriness benefit over `Top-k MLP`).
+
+4. **Verification Tests (`tests/test_stage3_router.py`):**
+   - Verify exact preservation of original `position_ids` under RoPE when packing tokens.
+   - Verify output sequence length `[B, N, D]` matches input exactly after Residual Bypass scatter-merge.
+   - Verify `protected_mask` (question tokens) are kept 100% of the time.
+   - Verify real speedup / reduced attention tensor size in layers 12–22 when `tau = 0.5` at `L = 2048`.

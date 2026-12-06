@@ -1,0 +1,22 @@
+# Hardware & runtime defaults for Kaggle GPU T4 x2 (2 x 16 GB GDDR6, Turing sm_75)
+hardware:
+  device: "cuda"
+  # MANDATORY T4 RULES: FP16 only (no BF16 on sm_75)
+  fp16: true
+  bf16: false
+  # MANDATORY T4 RULES: SDPA or eager only (Flash Attention 2 unsupported on sm_75)
+  attn_implementation: "sdpa"
+  # Freeze 256k Gemma-2 embedding table to save ~3 GB AdamW optimizer state VRAM
+  freeze_embeddings: true
+  gradient_checkpointing: true
+  # Distributed Data Parallel (torchrun --nproc_per_node=2)
+  ddp_backend: "nccl"
+  ddp_find_unused_parameters: false
+  # DataLoader settings safe for 29 GB Kaggle System RAM
+  num_workers: 2
+  pin_memory: true
+  # Checkpointing & 12h session resilience
+  save_every_epoch: true
+  keep_last_n_checkpoints: 2
+  auto_resume: true
+  seed: 42

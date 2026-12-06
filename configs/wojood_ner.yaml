@@ -1,0 +1,53 @@
+# Stage 1 Baseline Config — SinaLab/Wojood (Arabic Flat & Nested NER)
+task: "wojood_ner"
+model_name_or_path: "jhu-clsp/mmbert-base"
+
+dataset:
+  name: "SinaLab/Wojood"
+  # Supported modes: "nested" (multi-label BIO) or "flat" (single-label BIO)
+  ner_mode: "nested"
+  max_length: 512
+  label_all_tokens: false
+  # Standard 21 Wojood entity types (augmented dynamically if dataset has extra tags)
+  entity_types:
+    - "CARDINAL"
+    - "CURR"
+    - "DATE"
+    - "EVENT"
+    - "FAC"
+    - "GPE"
+    - "LANGUAGE"
+    - "LAW"
+    - "LOC"
+    - "MONEY"
+    - "NORP"
+    - "OCC"
+    - "ORDINAL"
+    - "ORG"
+    - "PERCENT"
+    - "PERS"
+    - "PRODUCT"
+    - "QUANTITY"
+    - "TIME"
+    - "UNIT"
+    - "WEBSITE"
+
+training:
+  epochs: 10
+  per_device_train_batch_size: 8
+  per_device_eval_batch_size: 16
+  gradient_accumulation_steps: 2
+  learning_rate: 3.0e-5
+  head_learning_rate: 1.0e-4
+  weight_decay: 0.01
+  warmup_ratio: 0.1
+  max_grad_norm: 1.0
+  dropout: 0.1
+  # Multi-label BCE threshold for nested NER decoding
+  pred_threshold: 0.5
+  # Positive class weight (>1.0 helps prevent under-predicting sparse entity tags)
+  pos_weight: 2.0
+  logging_steps: 25
+  eval_metric: "nested_micro_f1"
+
+output_dir: "outputs/stage1_wojood_ner"

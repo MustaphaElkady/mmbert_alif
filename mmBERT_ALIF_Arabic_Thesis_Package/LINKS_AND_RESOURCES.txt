@@ -1,0 +1,24 @@
+====================================================================
+OFFICIAL LINKS & RESOURCES — mmBERT + ALIF ARABIC NLP THESIS
+====================================================================
+
+1. REFERENCE PAPER (mmBERT — ICML 2026 / arXiv Sept 2025)
+   - Direct PDF:   https://arxiv.org/pdf/2509.06888.pdf
+   - Abstract:     https://arxiv.org/abs/2509.06888
+   - GitHub Repo:  https://github.com/JHU-CLSP/mmBERT
+   - HF Model:     https://huggingface.co/jhu-clsp/mmbert-base
+
+2. ARABIC BENCHMARK DATASETS & BASELINE REPOS
+   - WojoodNER Dataset (HF):    https://huggingface.co/datasets/SinaLab/Wojood
+   - WojoodNER Official Code:   https://github.com/SinaLab/ArabicNER
+   - TyDi QA Dataset (HF):      https://huggingface.co/datasets/google-research-datasets/tydiqa
+   - ArabicaQA Repo & Data:     https://github.com/DataScienceUIBK/ArabicaQA
+
+3. SPIKING NEURAL NETWORK LIBRARIES
+   - SpikingJelly:              https://github.com/fangwei123456/spikingjelly
+   - snnTorch:                  https://github.com/jeshraghian/snntorch
+
+4. EXECUTION ENVIRONMENT NOTES (KAGGLE GPU T4 x2)
+   - 2 x NVIDIA T4 (16 GB VRAM each, Turing sm_75, 29 GB System RAM)
+   - Use FP16 AMP + PyTorch SDPA (NO BF16, NO Flash Attention 2)
+   - Freeze mmBERT's 256k embedding table during fine-tuning to save ~3 GB VRAM

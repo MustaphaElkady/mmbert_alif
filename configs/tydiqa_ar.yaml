@@ -1,0 +1,34 @@
+# Stage 1 Baseline Config — TyDi QA Arabic (Primary Task, Long-Context 2048-4096)
+task: "tydiqa_ar"
+model_name_or_path: "jhu-clsp/mmbert-base"
+
+dataset:
+  name: "google-research-datasets/tydiqa"
+  config_name: "primary_task"
+  language: "arabic"
+  # Long-context window (supports 2048 or 4096 on T4 x2 with gradient checkpointing)
+  max_length: 2048
+  doc_stride: 512
+  max_query_length: 64
+  max_answer_length: 64
+  n_best_size: 20
+  # Filter empty/invalid spans cleanly while keeping NoAns examples
+  keep_unanswerable: true
+
+training:
+  epochs: 5
+  per_device_train_batch_size: 2
+  per_device_eval_batch_size: 4
+  gradient_accumulation_steps: 8
+  learning_rate: 2.0e-5
+  head_learning_rate: 5.0e-5
+  weight_decay: 0.01
+  warmup_ratio: 0.1
+  max_grad_norm: 1.0
+  dropout: 0.1
+  no_ans_loss_weight: 1.0
+  no_ans_threshold: 0.5
+  logging_steps: 25
+  eval_metric: "f1"
+
+output_dir: "outputs/stage1_tydiqa_ar"

@@ -1,0 +1,27 @@
+# STAGE 1 PROMPT FOR ANTIGRAVITY — Repository Scaffolding, mmBERT-base Baseline Reproduction & Arabic Gap Diagnosis
+
+Act as a Senior NLP Research Engineer specializing in PyTorch, Hugging Face Transformers, and Arabic NLP. Build **Stage 1** of my Master's thesis repository: **"Adaptive Spike-Driven Token Routing and Multi-Timescale Boundary Recovery in Long-Context Multilingual Encoders (`mmBERT` + ALIF for Arabic NLP)"**.
+
+### Target Hardware & Runtime Constraints (CRITICAL)
+- Primary compute environment: **Kaggle Notebooks with GPU T4 x2** (2 × 16 GB GDDR6, NVIDIA Turing `sm_75`, 29 GB System RAM, 12h max session).
+- **Mandatory T4 compatibility rules:**
+  1. Use **FP16 mixed precision** (`torch.cuda.amp.autocast(dtype=torch.float16)` + `GradScaler`). Do **NOT** use BF16 or Flash Attention 2 (unsupported on `sm_75`). Force `attn_implementation="sdpa"` or `"eager"`.
+  2. **Freeze the embedding table** (`model.embeddings.requires_grad_(False)` / equivalent attribute in `jhu-clsp/mmbert-base`) via a CLI flag `--freeze_embeddings True` (default True) to avoid ~3 GB of AdamW state overhead from the 256k Gemma-2 vocabulary.
+  3. Enable **Gradient Checkpointing** (`gradient_checkpointing_enable()`) and support both single-GPU and `torchrun --nproc_per_node=2` DistributedDataParallel (DDP).
+  4. Save checkpoints and JSON metric logs after every epoch so runs can resume cleanly within Kaggle's 12-hour session limit.
+
+### Deliverables to Implement in Stage 1
+1. **Clean Modular Project Structure:**
+   - `configs/` (YAML configs for `wojood_ner.yaml`, `tydiqa_ar.yaml`, `arabicaqa.yaml`, and `kaggle_t4x2.yaml`)
+   - `src/data/` (`wojood_loader.py` for `SinaLab/Wojood` supporting Flat & Nested NER; `qa_loader.py` for `google-research-datasets/tydiqa` Arabic `primary_task` with long-context up to 2048–4096 tokens, and `ArabicaQA` loader supporting both `HasAns` and `NoAns` splits)
+   - `src/models/mmbert_baseline.py` (wrappers around `jhu-clsp/mmbert-base` for (a) Multi-label / Nested NER token-or-span classification and (b) Extractive QA with Start/End + NoAns abstention logit)
+   - `src/metrics/arabic_metrics.py` (Flat Micro-F1, Nested Micro-F1, **Partial Boundary Error Rate** to diagnose subword fragmentation, Arabic-normalized QA EM/F1, `HasAns` vs `NoAns` F1, and Expected Calibration Error `ECE`)
+   - `src/train_baseline.py` (unified DDP-ready FP16 training/eval script with deterministic seeding)
+   - `src/profile_latency.py` (benchmarks dense `mmbert-base` peak VRAM and forward latency in ms/doc across sequence lengths `[512, 1024, 2048, 4096]` on T4)
+   - `notebooks/stage1_kaggle_runner.ipynb` (clean Kaggle notebook that installs deps, verifies `jhu-clsp/mmbert-base` layer structure, runs a quick smoke test, and launches training)
+   - `tests/test_stage1_smoke.py` (unit tests using small synthetic Arabic batches verifying tokenization alignment, frozen embedding gradient check, forward/backward FP16 pass, and metric computation)
+
+### Verification Checklist Before Finishing
+- Inspect the exact module names of `AutoModel.from_pretrained("jhu-clsp/mmbert-base")` dynamically (do not hardcode BERT layer names if ModernBERT uses `model.layers` and `model.embeddings.tok_embeddings`).
+- Include a `--dry_run` mode (10 training steps on dummy/tiny subset) so I can verify zero OOM and exact logging locally or on Kaggle in < 60 seconds.
+- Generate a concise `README_STAGE1.md` with exact CLI commands to run on Kaggle T4 x2.

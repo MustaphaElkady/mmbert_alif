@@ -1,0 +1,40 @@
+# Stage 1 Baseline Config — ArabicaQA (Arabic Extractive QA: HasAns + NoAns)
+task: "arabicaqa"
+model_name_or_path: "jhu-clsp/mmbert-base"
+
+dataset:
+  name: "ArabicaQA"
+  # Local directory containing train.json, val.json (or dev.json), test.json in SQuAD v2 format.
+  # If files are absent, qa_loader can load from an explicit HF mirror or custom JSON paths.
+  data_dir: "data/arabicaqa"
+  train_file: "train.json"
+  validation_file: "val.json"
+  test_file: "test.json"
+  hf_fallback: null
+  max_length: 512
+  doc_stride: 128
+  max_query_length: 64
+  max_answer_length: 64
+  n_best_size: 20
+  keep_unanswerable: true
+
+training:
+  epochs: 5
+  per_device_train_batch_size: 8
+  per_device_eval_batch_size: 16
+  gradient_accumulation_steps: 2
+  learning_rate: 2.0e-5
+  head_learning_rate: 5.0e-5
+  weight_decay: 0.01
+  warmup_ratio: 0.1
+  max_grad_norm: 1.0
+  dropout: 0.1
+  no_ans_loss_weight: 1.0
+  # ArabicaQA has ~4% NoAns; "auto" computes pos_weight = min(25.0, n_has_ans / n_no_ans)
+  no_ans_pos_weight: "auto"
+  no_ans_threshold: 0.5
+  tune_no_ans_threshold: true
+  logging_steps: 25
+  eval_metric: "f1"
+
+output_dir: "outputs/stage1_arabicaqa"

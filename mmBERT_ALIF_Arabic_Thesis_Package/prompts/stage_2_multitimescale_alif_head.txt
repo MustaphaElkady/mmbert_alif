@@ -1,0 +1,32 @@
+# STAGE 2 PROMPT FOR ANTIGRAVITY — Multi-Timescale ALIF Boundary Recovery Head & Matched Non-Spiking Controls
+
+Continue building our `mmBERT` + ALIF Arabic NLP thesis repository by implementing **Stage 2: Multi-Timescale ALIF Boundary Recovery Head** on top of `jhu-clsp/mmbert-base`, together with **strict parameter-matched non-spiking controls** and a **static-threshold LIF ablation**.
+
+### Scientific Design to Implement
+1. **Core Module (`src/models/snn/alif_layers.py`):**
+   - Implement a numerically stable, FP16-safe (run membrane dynamics in FP32 internally inside `autocast(enabled=False)` to prevent underflow/NaN) **Bidirectional ALIF Layer** using surrogate gradients (`ATan` and `FastSigmoid`, configurable):
+     - Membrane update: `U_t = beta * U_{t-1} + I_t - theta_{t-1} * s_{t-1}` (soft reset)
+     - Adaptation trace: `b_t = rho * b_{t-1} + s_{t-1}`, `theta_t = theta_0 + gamma * b_t`
+     - Spike emission: `s_t = Heaviside(U_t - theta_t)` with surrogate backward pass.
+   - Support an optional **SpikingJelly (`cupy` backend)** acceleration path with an automatic fallback to pure PyTorch (`torch.jit.script` / optimized recurrence) if `cupy` is unavailable.
+   - Implement `gamma_warmup` scheduling (optionally starting adaptive increment `gamma` small and warming up during epoch 1) and learnable per-channel `beta` parameterized via sigmoid (`beta = sigmoid(raw_beta)`) to keep decay strictly in `(0, 1)`.
+
+2. **Multi-Timescale ALIF Boundary Recovery Head (`src/models/heads/multitimescale_alif_head.py`):**
+   - Takes full sequence hidden states `H` of shape `[B, N, D]` from `mmbert-base`.
+   - Splits into two parallel Bidirectional ALIF branches:
+     - **Fast branch** (`beta_fast` initialized in `[0.2, 0.5]`): captures short inner entities and Arabic clitic/prefix boundaries.
+     - **Slow branch** (`beta_slow` initialized in `[0.8, 0.95]`): integrates subword-fragmented outer entities and full QA answer spans.
+   - **Cross-Scale Modulation Gate:** Fast-branch spikes inject a learned modulatory current into the slow branch's threshold/input so inner entity boundaries inform rather than fragment outer nested entities.
+   - **Task-Specific Outputs:**
+     - *For `WojoodNER` (Flat + Nested NER):* Fuse fast/slow spike trains and sub-threshold membrane potentials `[s_fast, U_fast, s_slow, U_slow]` to predict multi-label BIO/nested entity tags with optional class-weighted Focal Loss to prevent dead neurons on rare classes.
+     - *For `ArabicaQA` / `TyDi QA` (Extractive QA + Abstention):* Use slow membrane potential as a differentiable **Evidence Accumulator** for Start/End logits, and derive the **NoAns (unanswerable)** score natively from the maximum sub-threshold/spike margin across the passage (if no span accumulates enough evidence to cross threshold, abstain).
+
+3. **Mandatory Matched Controls (`src/models/heads/control_heads.py`):**
+   - **Control A — Parameter-Matched `Dual-GRU` Head:** Two parallel BiGRUs (fast/slow hidden dims tuned to match total trainable parameter count of Multi-Timescale ALIF within ±2%) + identical fusion & classification projection.
+   - **Control B — Static-Threshold `Multi-Timescale LIF` Ablation:** Identical architecture with `gamma = 0` frozen (disabling spike-frequency adaptation).
+   - Add a utility `count_trainable_params()` that prints and asserts parameter parity between the ALIF head and the `Dual-GRU` control.
+
+4. **Training, Logging & Tests:**
+   - Extend training script (`src/train_stage2.py`) with `--head_type {linear, dual_gru, multi_lif, multi_alif}` on `WojoodNER` and `ArabicaQA`.
+   - Log firing rates per branch (`fast_firing_rate`, `slow_firing_rate`), dead-neuron percentage, Flat/Nested F1, Partial Boundary Error Rate, QA EM/F1/NoAns-F1, and ECE.
+   - Write `tests/test_stage2_snn.py` verifying: (a) non-zero surrogate gradients flow back through `U_t`, `theta_0`, `beta`, and `gamma` into `mmbert-base`, (b) parameter count parity within ±2% vs `Dual-GRU`, (c) FP16 training stability with zero NaNs, and (d) T4 VRAM stays under 12 GB at `L=512`.

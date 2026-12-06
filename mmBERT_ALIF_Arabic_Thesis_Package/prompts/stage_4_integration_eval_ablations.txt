@@ -1,0 +1,34 @@
+# STAGE 4 PROMPT FOR ANTIGRAVITY — Full Integration, Multi-Seed Evaluation, Arabic Robustness, Interpretability & Thesis Artifacts
+
+Complete our `mmBERT` + ALIF Arabic NLP thesis repository by building **Stage 4: End-to-End Integration, Statistical Rigor, Arabic Robustness, Interpretability Visualizations, and Publication-Ready LaTeX Tables**.
+
+### Deliverables to Implement in Stage 4
+1. **Unified End-to-End Model (`src/models/mmbert_alif_full.py`):**
+   - Combines Stage 3's **Mid-Network `Bi-ALIF Router` (with RoPE-aware Residual Bypass)** + Stage 2's **Top-Level `Multi-Timescale ALIF Boundary Recovery Head`** cleanly via YAML config flags so all 5 ablation variants run through a single unified runner:
+     1. `dense_linear` (`mmbert-base` baseline)
+     2. `topk_mlp_router` (continuous router control)
+     3. `dense_dual_gru` (continuous boundary head control)
+     4. `lif_static_full` (`gamma=0` static-threshold ablation)
+     5. `alif_full` (proposed `Bi-ALIF Router` + `Multi-Timescale ALIF Head`)
+
+2. **Multi-Seed Experiment Orchestrator & Statistical Significance (`src/eval/run_multiseed.py`, `src/eval/stat_tests.py`):**
+   - Runs 3–5 random seeds (`seeds = [42, 102, 202, 302, 402]`) with resume-from-checkpoint logic designed for Kaggle's 12-hour session limit and saves per-example predictions (`.jsonl`) for paired testing.
+   - Computes mean ± std across seeds and runs **Paired Bootstrap Resampling (10,000 iterations)** and **Wilcoxon Signed-Rank tests** comparing `alif_full` vs. `dense_linear`, `topk_mlp_router`, and `dense_dual_gru` (reporting p-values and 95% confidence intervals).
+
+3. **Calibration & Arabic Orthographic Robustness Suite (`src/eval/arabic_robustness.py`):**
+   - Computes **Expected Calibration Error (ECE)** and generates Reliability Diagrams for NER entity confidences and QA `HasAns`/`NoAns` probabilities.
+   - Builds a controlled **Arabic Orthographic Noise Perturbation Benchmark** (no external paid APIs) applying realistic noise levels (`p ∈ {0.05, 0.10, 0.20}`):
+     - Alef/Hamza normalization swaps (`أ/إ/آ ↔ ا`)
+     - Teh Marbuta / Heh swaps (`ة ↔ ه`)
+     - Alef Maksura / Yeh swaps (`ى ↔ ي`)
+     - Random diacritic injection/stripping and clitic spacing noise
+   - Evaluates accuracy/F1 degradation curve across noise levels for all 5 models.
+
+4. **Thesis-Grade Visualizations & LaTeX Export (`src/viz/thesis_plots.py`):**
+   - **Plot 1 — Accuracy vs. FLOPs / Latency Pareto Frontier:** Compares `Bi-ALIF Router` vs. `Top-k MLP Router` vs. Dense `mmBERT` across `tau ∈ {0.4, 0.6, 0.8, 1.0}` at `L = 2048`.
+   - **Plot 2 — Arabic Spike-Activation Heatmap (Interpretability):** Renders real Arabic examples from `WojoodNER` and `TyDi QA` (properly shaped using `arabic-reshaper` + `python-bidi` for Matplotlib/HTML export) showing: (a) which Arabic tokens fired spikes in the mid-network router vs. clustered `Top-k MLP` selections, and (b) fast vs. slow ALIF membrane traces across nested Arabic entities.
+   - **Plot 3 — Calibration Reliability & Arabic Noise Robustness Curves.**
+   - **Auto-Generated LaTeX Tables (`outputs/tables/*.tex`):** Publication-ready `booktabs` tables summarizing Main Results, Ablation Study, Efficiency Profile on T4, and Significance p-values ready to paste directly into the Master's thesis and an ACL/EMNLP/ArabicNLP paper.
+
+5. **Final Kaggle Master Notebook (`notebooks/stage4_full_evaluation.ipynb`):**
+   - End-to-end reproducible runner that loads saved checkpoints from Kaggle Dataset/Working dir, runs all evaluations, and zips all plots, JSON metrics, and `.tex` tables into `thesis_results_bundle.zip`.
