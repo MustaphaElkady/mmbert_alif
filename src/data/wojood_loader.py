@@ -11,8 +11,10 @@ Supports:
 
 from __future__ import annotations
 
+import csv
 import logging
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
@@ -264,16 +266,139 @@ def _normalize_hf_record(
     )
 
 
+def _load_wojood_local_file(
+    file_path: Path,
+    ner_mode: str,
+    schema: WojoodLabelSchema,
+    max_samples: Optional[int] = None,
+) -> List[WojoodExample]:
+    """Load Wojood split from a local CSV (SinaLab/ArabicNER format) or whitespace/TSV CoNLL file."""
+    examples: List[WojoodExample] = []
+
+    def _finalize_sentence(tokens: List[str], raw_tags: List[Any], sent_idx: int) -> None:
+        if not tokens:
+            return
+        token_tags = [_parse_single_token_tags(t) for t in raw_tags]
+        if ner_mode == "flat":
+            token_tags = [[t[0]] for t in token_tags]
+        gold_spans = extract_spans_from_token_tags(token_tags)
+        discovered = {
+            _extract_entity_type(tag)
+            for tags in token_tags
+            for tag in tags
+            if tag != "O"
+        }
+        schema.add_entity_types([t for t in discovered if t])
+        examples.append(
+            WojoodExample(
+                example_id=f"{file_path.stem}_{sent_idx}",
+                tokens=tokens,
+                token_tags=token_tags,
+                gold_spans=gold_spans,
+            )
+        )
+
+    suffix = file_path.suffix.lower()
+    if suffix == ".csv":
+        with open(file_path, "r", encoding="utf-8-sig", newline="") as f:
+            reader = csv.DictReader(f)
+            cur_tokens: List[str] = []
+            cur_tags: List[Any] = []
+            prev_sent_id: Optional[str] = None
+            sent_idx = 0
+
+            for row in reader:
+                tok = (row.get("token") or row.get("word") or row.get("tokens") or "").strip()
+                sent_id = row.get("global_sentence_id") or row.get("sentence_id") or row.get("sent_id")
+                tag_val = (
+                    row.get("tags")
+                    or row.get("nested_tags")
+                    or row.get("ner_tags")
+                    or row.get("flat_tags")
+                    or "O"
+                )
+                if not tok:
+                    if cur_tokens:
+                        _finalize_sentence(cur_tokens, cur_tags, sent_idx)
+                        sent_idx += 1
+                        cur_tokens, cur_tags = [], []
+                        if max_samples is not None and len(examples) >= max_samples:
+                            return examples
+                    continue
+
+                if sent_id is not None and prev_sent_id is not None and sent_id != prev_sent_id and cur_tokens:
+                    _finalize_sentence(cur_tokens, cur_tags, sent_idx)
+                    sent_idx += 1
+                    cur_tokens, cur_tags = [], []
+                    if max_samples is not None and len(examples) >= max_samples:
+                        return examples
+
+                prev_sent_id = sent_id
+                cur_tokens.append(tok)
+                cur_tags.append(tag_val)
+
+            if cur_tokens and (max_samples is None or len(examples) < max_samples):
+                _finalize_sentence(cur_tokens, cur_tags, sent_idx)
+    else:
+        # CoNLL / TSV / TXT format: one token per line (`token\ttag1 tag2...`), blank line = sentence break
+        cur_tokens, cur_tags = [], []
+        sent_idx = 0
+        with open(file_path, "r", encoding="utf-8-sig") as f:
+            for line in f:
+                stripped = line.strip()
+                if not stripped:
+                    if cur_tokens:
+                        _finalize_sentence(cur_tokens, cur_tags, sent_idx)
+                        sent_idx += 1
+                        cur_tokens, cur_tags = [], []
+                        if max_samples is not None and len(examples) >= max_samples:
+                            return examples
+                    continue
+                parts = stripped.split("\t") if "\t" in stripped else stripped.split()
+                cur_tokens.append(parts[0])
+                cur_tags.append(" ".join(parts[1:]) if len(parts) > 1 else "O")
+            if cur_tokens and (max_samples is None or len(examples) < max_samples):
+                _finalize_sentence(cur_tokens, cur_tags, sent_idx)
+
+    return examples
+
+
 def load_wojood_splits(
     dataset_name: str = "SinaLab/Wojood",
     ner_mode: str = "nested",
     entity_types: Optional[Sequence[str]] = None,
     max_samples: Optional[int] = None,
+    data_dir: Optional[str] = None,
 ) -> Tuple[Dict[str, List[WojoodExample]], WojoodLabelSchema]:
-    """Load SinaLab/Wojood splits from Hugging Face and build the label schema."""
+    """Load Wojood splits from a local directory (CSV/TSV/CoNLL) or Hugging Face Hub."""
+    schema = WojoodLabelSchema(entity_types=entity_types or WOJOOD_ENTITY_TYPES, mode=ner_mode)
+    splits: Dict[str, List[WojoodExample]] = {}
+
+    # 1. Check local directory first (SinaLab/Wojood is distributed via SinaLab portal / ArabicNER repo)
+    if data_dir and Path(data_dir).exists():
+        base = Path(data_dir)
+        split_candidates = {
+            "train": ["train.csv", "train.tsv", "train.txt", "train.conll"],
+            "validation": ["val.csv", "dev.csv", "validation.csv", "val.tsv", "dev.tsv", "val.txt", "dev.txt"],
+            "test": ["test.csv", "test.tsv", "test.txt", "test.conll"],
+        }
+        for split_name, filenames in split_candidates.items():
+            for fname in filenames:
+                fpath = base / fname
+                if fpath.exists():
+                    logger.info("Loading local Wojood split '%s' from %s...", split_name, fpath)
+                    splits[split_name] = _load_wojood_local_file(
+                        fpath, ner_mode=ner_mode, schema=schema, max_samples=max_samples
+                    )
+                    logger.info("Loaded local Wojood split '%s': %d examples", split_name, len(splits[split_name]))
+                    break
+        if "train" in splits:
+            return splits, schema
+
+    # 2. Fallback to Hugging Face Hub
     from datasets import load_dataset  # Lazy import so offline tests work cleanly
 
-    logger.info("Loading Wojood dataset '%s' (mode=%s)...", dataset_name, ner_mode)
+    logger.info("Loading Wojood dataset '%s' from HF Hub (mode=%s)...", dataset_name, ner_mode)
     raw_ds = load_dataset(dataset_name)
 
     schema = WojoodLabelSchema(entity_types=entity_types or WOJOOD_ENTITY_TYPES, mode=ner_mode)

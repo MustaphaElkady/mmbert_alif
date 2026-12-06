@@ -4,6 +4,9 @@ model_name_or_path: "jhu-clsp/mmbert-base"
 
 dataset:
   name: "SinaLab/Wojood"
+  # Local directory with Wojood CSV/TSV/CoNLL files (e.g., from SinaLab/ArabicNER or Kaggle Dataset).
+  # If present, loaded locally; otherwise falls back to Hugging Face `name`.
+  data_dir: "data/wojood"
   # Supported modes: "nested" (multi-label BIO) or "flat" (single-label BIO)
   ner_mode: "nested"
   max_length: 512

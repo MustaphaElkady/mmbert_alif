@@ -645,6 +645,7 @@ def run_training(args: argparse.Namespace) -> Dict[str, Any]:
                     dataset_name=ds_cfg.get("name", "SinaLab/Wojood"),
                     ner_mode=ner_mode,
                     entity_types=ds_cfg.get("entity_types"),
+                    data_dir=ds_cfg.get("data_dir"),
                 )
                 train_ex = splits["train"]
                 val_ex = splits.get("validation", splits.get("test", train_ex[:100]))
