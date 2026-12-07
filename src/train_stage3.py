@@ -15,6 +15,7 @@ import argparse
 import json
 import logging
 import math
+import os
 import sys
 import time
 from functools import partial
@@ -198,9 +199,77 @@ def parse_stage3_args() -> argparse.Namespace:
     parser.add_argument("--seed", type=int, default=None)
     parser.add_argument("--output_dir", type=str, default=None)
     parser.add_argument("--resume_from", type=str, default=None)
+    parser.add_argument("--save_steps", type=int, default=250, help="Save mid-epoch checkpoint every N optimizer steps (0 to disable).")
+    parser.add_argument("--hf_backup_repo", type=str, default=None, help="Optional private HF repo ID for live auto-upload/auto-restore (uses HF_TOKEN env var).")
     parser.add_argument("--dry_run", action="store_true")
     parser.add_argument("--tiny_dummy_model", action="store_true")
     return parser.parse_args()
+
+
+def _hf_auto_upload(local_files: List[Path], repo_id: Optional[str], run_subdir: str) -> None:
+    """Safely upload checkpoints/metrics to private HF Hub from Rank 0 without crashing training."""
+    if not repo_id:
+        return
+    token = os.environ.get("HF_TOKEN")
+    if not token:
+        return
+    try:
+        from huggingface_hub import HfApi
+
+        api = HfApi(token=token)
+        api.create_repo(repo_id=repo_id, repo_type="model", private=True, exist_ok=True)
+        for fpath in local_files:
+            if fpath.exists():
+                api.upload_file(
+                    path_or_fileobj=str(fpath),
+                    path_in_repo=f"stage3/{run_subdir}/{fpath.name}",
+                    repo_id=repo_id,
+                    repo_type="model",
+                    commit_message=f"Auto-backup {run_subdir}/{fpath.name}",
+                )
+        logger.info("HF auto-backup uploaded %d files to %s/stage3/%s", len(local_files), repo_id, run_subdir)
+    except Exception as exc:
+        logger.warning("HF auto-backup failed (training continues safely): %s", exc)
+
+
+def _hf_auto_restore(output_dir: Path, repo_id: Optional[str], run_subdir: str) -> Optional[Path]:
+    """If local latest_checkpoint.pt is missing on a fresh session, try restoring from HF Hub."""
+    if not repo_id:
+        return None
+    token = os.environ.get("HF_TOKEN")
+    if not token:
+        return None
+    try:
+        from huggingface_hub import hf_hub_download
+
+        output_dir.mkdir(parents=True, exist_ok=True)
+        dl_ckpt = hf_hub_download(
+            repo_id=repo_id,
+            filename=f"stage3/{run_subdir}/latest_checkpoint.pt",
+            repo_type="model",
+            token=token,
+            local_dir=str(output_dir / "_hf_cache"),
+        )
+        dest_ckpt = output_dir / "latest_checkpoint.pt"
+        import shutil
+
+        shutil.copy2(dl_ckpt, dest_ckpt)
+        # Also try restoring metrics_history.json if available
+        try:
+            dl_hist = hf_hub_download(
+                repo_id=repo_id,
+                filename=f"stage3/{run_subdir}/metrics_history.json",
+                repo_type="model",
+                token=token,
+                local_dir=str(output_dir / "_hf_cache"),
+            )
+            shutil.copy2(dl_hist, output_dir / "metrics_history.json")
+        except Exception:
+            pass
+        logger.info("Restored latest_checkpoint.pt from HF Hub (%s/stage3/%s)!", repo_id, run_subdir)
+        return dest_ckpt
+    except Exception:
+        return None
 
 
 def run_stage3_training(args: argparse.Namespace) -> Dict[str, Any]:
@@ -440,10 +509,22 @@ def run_stage3_training(args: argparse.Namespace) -> Dict[str, Any]:
         scaler = create_grad_scaler(device, use_fp16)
 
         start_epoch, global_step, best_metric = 1, 0, -1.0
+        resume_step_in_epoch = 0
         history: List[Dict[str, Any]] = []
         raw_model_ref = model.module if isinstance(model, DDP) else model
+        save_steps = 0 if args.dry_run else int(getattr(args, "save_steps", 250) or 0)
+        hf_backup_repo = getattr(args, "hf_backup_repo", None)
+        run_subdir = output_dir.name
 
         resume_path = (output_dir / "latest_checkpoint.pt") if args.resume_from == "auto" else (Path(args.resume_from) if args.resume_from else None)
+        if args.resume_from == "auto" and (resume_path is None or not resume_path.exists()):
+            if is_main and hf_backup_repo:
+                _hf_auto_restore(output_dir, hf_backup_repo, run_subdir)
+            if is_distributed:
+                dist.barrier()
+            if (output_dir / "latest_checkpoint.pt").exists():
+                resume_path = output_dir / "latest_checkpoint.pt"
+
         if resume_path and resume_path.exists():
             ckpt = torch.load(resume_path, map_location=device, weights_only=False)
             raw_model_ref.load_state_dict(ckpt["model_state_dict"])
@@ -451,9 +532,16 @@ def run_stage3_training(args: argparse.Namespace) -> Dict[str, Any]:
             scheduler.load_state_dict(ckpt["scheduler_state_dict"])
             if ckpt.get("scaler_state_dict") is not None:
                 scaler.load_state_dict(ckpt["scaler_state_dict"])
-            start_epoch = int(ckpt["epoch"]) + 1
+            epoch_finished = bool(ckpt.get("epoch_finished", True))
+            start_epoch = int(ckpt["epoch"]) + (1 if epoch_finished else 0)
+            resume_step_in_epoch = 0 if epoch_finished else int(ckpt.get("step_in_epoch", 0))
             global_step = int(ckpt["global_step"])
             best_metric = float(ckpt.get("best_metric", -1.0))
+            if is_main:
+                logger.info(
+                    "Resumed from %s | epoch=%d | step_in_epoch=%d | global_step=%d",
+                    resume_path, start_epoch, resume_step_in_epoch, global_step,
+                )
 
         history_path = output_dir / "metrics_history.json"
         if history_path.exists() and start_epoch > 1:
@@ -476,7 +564,14 @@ def run_stage3_training(args: argparse.Namespace) -> Dict[str, Any]:
             if device.type == "cuda":
                 torch.cuda.reset_peak_memory_stats(device)
 
+            skip_micro_batches = (resume_step_in_epoch * grad_accum) if (epoch == start_epoch and resume_step_in_epoch > 0) else 0
+            opt_steps = resume_step_in_epoch if (epoch == start_epoch and resume_step_in_epoch > 0) else 0
+            if skip_micro_batches > 0 and is_main:
+                logger.info("Fast-forwarding %d micro-batches to resume at step %d of Epoch %d...", skip_micro_batches, opt_steps, epoch)
+
             for step_idx, batch in enumerate(train_loader, start=1):
+                if step_idx <= skip_micro_batches:
+                    continue
                 if epoch == 1:
                     prog = min(1.0, float(opt_steps) / float(max(1, steps_per_epoch)))
                     raw_model_ref.set_gamma_scale(0.1 + 0.9 * prog)
@@ -547,6 +642,25 @@ def run_stage3_training(args: argparse.Namespace) -> Dict[str, Any]:
                             "Epoch %d | Step %d | loss=%.4f | lr=%.2e%s",
                             epoch, global_step, float(outputs["loss"].item()), scheduler.get_last_lr()[0], rt_msg,
                         )
+
+                    # Mid-epoch checkpoint + live HF Hub auto-backup so progress survives sudden disconnects
+                    if is_main and save_steps > 0 and (opt_steps % save_steps == 0):
+                        mid_state = {
+                            "epoch": epoch,
+                            "step_in_epoch": opt_steps,
+                            "epoch_finished": False,
+                            "global_step": global_step,
+                            "model_state_dict": raw_model_ref.state_dict(),
+                            "optimizer_state_dict": optimizer.state_dict(),
+                            "scheduler_state_dict": scheduler.state_dict(),
+                            "scaler_state_dict": scaler.state_dict() if scaler is not None else None,
+                            "best_metric": best_metric,
+                        }
+                        mid_path = output_dir / "latest_checkpoint.pt"
+                        torch.save(mid_state, mid_path)
+                        logger.info("Saved mid-epoch checkpoint at Epoch %d Step %d -> %s", epoch, opt_steps, mid_path)
+                        _hf_auto_upload([mid_path], hf_backup_repo, run_subdir)
+
                     if args.dry_run and opt_steps >= 10:
                         break
 
@@ -612,6 +726,16 @@ def run_stage3_training(args: argparse.Namespace) -> Dict[str, Any]:
                 save_checkpoint(
                     output_dir, epoch, global_step, model, optimizer, scheduler, scaler,
                     best_metric, epoch_record, is_best, keep_last_n=keep_last_n,
+                )
+                _hf_auto_upload(
+                    [
+                        output_dir / "latest_checkpoint.pt",
+                        output_dir / "best_checkpoint.pt",
+                        output_dir / f"metrics_epoch_{epoch}.json",
+                        history_path,
+                    ],
+                    hf_backup_repo,
+                    run_subdir,
                 )
                 logger.info(
                     "Stage 3 (%s, tau=%.2f) Epoch %d Done (%.1fs, VRAM=%.1f MB) | %s=%.4f | keep=%.3f | adj=%.3f",
