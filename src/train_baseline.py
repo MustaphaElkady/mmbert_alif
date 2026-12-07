@@ -719,9 +719,16 @@ def run_training(args: argparse.Namespace) -> Dict[str, Any]:
             train_ds = ArabicQADataset(
                 train_qa, tokenizer, max_length=max_length, doc_stride=doc_stride, is_training=True
             )
-            val_ds = ArabicQADataset(
-                eval_qa_examples, tokenizer, max_length=max_length, doc_stride=doc_stride, is_training=False
+            del train_qa
+            val_ds = (
+                ArabicQADataset(
+                    eval_qa_examples, tokenizer, max_length=max_length, doc_stride=doc_stride, is_training=False
+                )
+                if is_main
+                else ArabicQADataset([], tokenizer, max_length=max_length, doc_stride=doc_stride, is_training=False)
             )
+            if not is_main:
+                eval_qa_examples = []
             collate_fn = partial(qa_collate_fn, pad_token_id=pad_token_id)
 
             # Compute class-weighted NoAns pos_weight for imbalanced QA splits (e.g. ArabicaQA ~4% NoAns)
