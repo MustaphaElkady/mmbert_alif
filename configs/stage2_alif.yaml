@@ -1,0 +1,11 @@
+# Stage 2 Multi-Timescale ALIF & Matched Control Defaults
+snn:
+  head_type: "multi_alif"       # Options: linear, dual_gru, multi_lif, multi_alif
+  branch_hidden_dim: 192        # Per direction (2 * 192 = 384 bidirectional per branch)
+  fused_dim: 384                # Fused [s_fast, U_fast, s_slow, U_slow] projection width
+  surrogate_type: "atan"        # Options: atan, fast_sigmoid
+  surrogate_alpha: 2.0
+  chunk_size: 256               # Chunked ALIF recurrence size for L >= 1024
+  focal_gamma: 1.0              # Focal BCE modulation for sparse Wojood NER classes
+  gamma_warmup: true            # Ramp adaptive gamma_scale 0.1 -> 1.0 during Epoch 1
+  snn_log_interval: 50          # Log firing_rate & dead_neuron_pct every 50 steps
