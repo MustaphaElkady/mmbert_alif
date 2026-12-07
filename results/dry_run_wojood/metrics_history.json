@@ -1,0 +1,31 @@
+[
+  {
+    "epoch": 1,
+    "global_step": 3,
+    "train_loss": 0.682779,
+    "epoch_time_sec": 1.22,
+    "peak_vram_mb": 3374.52,
+    "best_metric_name": "nested_micro_f1",
+    "best_metric_value": 0.074324,
+    "eval_loss": 0.455765,
+    "flat_precision": 0.047619,
+    "flat_recall": 0.307692,
+    "flat_micro_f1": 0.082474,
+    "nested_precision": 0.04,
+    "nested_recall": 0.52381,
+    "nested_micro_f1": 0.074324,
+    "inner_nested_precision": 0.020942,
+    "inner_nested_recall": 0.5,
+    "inner_nested_micro_f1": 0.040201,
+    "partial_boundary_error_rate": 0.521739,
+    "partial_boundary_error_rate_over_pred": 0.043636,
+    "exact_matches": 33.0,
+    "partial_boundary_errors": 36.0,
+    "start_only_boundary_errors": 9.0,
+    "end_only_boundary_errors": 21.0,
+    "both_boundary_errors": 6.0,
+    "total_gold_spans": 63.0,
+    "total_pred_spans": 825.0,
+    "ece": 0.141261
+  }
+]

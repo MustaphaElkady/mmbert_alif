@@ -1,0 +1,84 @@
+{
+  "device": "Tesla T4",
+  "fp16": true,
+  "attn_implementation": "sdpa",
+  "architecture": {
+    "model_class": "ModernBertModel",
+    "model_type": "modernbert",
+    "embedding_module_name": "embeddings.tok_embeddings",
+    "encoder_layers_name": "layers",
+    "final_norm_name": "final_norm",
+    "rotary_emb_modules": [
+      "rotary_emb"
+    ],
+    "global_rope_theta": null,
+    "local_rope_theta": null,
+    "local_attention_window": 128,
+    "global_attn_every_n_layers": 3,
+    "num_layers": 22,
+    "hidden_size": 768,
+    "vocab_size": 256000,
+    "attn_implementation": "sdpa",
+    "total_params": 306939648,
+    "embedding_params": 196608000,
+    "trainable_params": 110330880,
+    "frozen_params": 196608768,
+    "estimated_adamw_vram_saved_gb": 2.197,
+    "top_level_children": [
+      "embeddings",
+      "layers",
+      "final_norm",
+      "rotary_emb"
+    ]
+  },
+  "benchmarks": [
+    {
+      "seq_len": 512,
+      "batch_size": 1,
+      "status": "ok",
+      "ms_per_doc": 27.662,
+      "docs_per_sec": 36.15,
+      "tokens_per_sec": 18509.1,
+      "peak_vram_allocated_mb": 1431.27,
+      "peak_vram_allocated_gb": 1.398,
+      "peak_vram_reserved_mb": 1436.0,
+      "train_peak_vram_mb": 1660.05
+    },
+    {
+      "seq_len": 1024,
+      "batch_size": 1,
+      "status": "ok",
+      "ms_per_doc": 30.66,
+      "docs_per_sec": 32.62,
+      "tokens_per_sec": 33399.1,
+      "peak_vram_allocated_mb": 1457.09,
+      "peak_vram_allocated_gb": 1.423,
+      "peak_vram_reserved_mb": 1474.0,
+      "train_peak_vram_mb": 1689.65
+    },
+    {
+      "seq_len": 2048,
+      "batch_size": 1,
+      "status": "ok",
+      "ms_per_doc": 74.036,
+      "docs_per_sec": 13.51,
+      "tokens_per_sec": 27662.1,
+      "peak_vram_allocated_mb": 1489.81,
+      "peak_vram_allocated_gb": 1.455,
+      "peak_vram_reserved_mb": 1518.0,
+      "train_peak_vram_mb": 1730.24
+    },
+    {
+      "seq_len": 4096,
+      "batch_size": 1,
+      "status": "ok",
+      "ms_per_doc": 209.462,
+      "docs_per_sec": 4.77,
+      "tokens_per_sec": 19554.9,
+      "peak_vram_allocated_mb": 1571.6,
+      "peak_vram_allocated_gb": 1.535,
+      "peak_vram_reserved_mb": 1614.0,
+      "train_peak_vram_mb": 1853.91
+    }
+  ]
+}

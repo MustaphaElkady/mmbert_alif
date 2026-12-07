@@ -1,0 +1,27 @@
+[
+  {
+    "epoch": 1,
+    "global_step": 1386,
+    "train_loss": 1.924061,
+    "epoch_time_sec": 7483.59,
+    "peak_vram_mb": 3579.81,
+    "best_metric_name": "f1",
+    "best_metric_value": 0.760143,
+    "eval_loss": 0.589921,
+    "exact_match": 0.705797,
+    "f1": 0.760143,
+    "has_ans_em": 0.613659,
+    "has_ans_f1": 0.686827,
+    "no_ans_em": 0.971831,
+    "no_ans_precision": 0.588737,
+    "no_ans_recall": 0.971831,
+    "no_ans_f1": 0.733262,
+    "total_count": 1380.0,
+    "has_ans_count": 1025.0,
+    "no_ans_count": 355.0,
+    "best_no_ans_threshold": 0.85,
+    "tuned_f1": 0.816952,
+    "tuned_no_ans_f1": 0.820652,
+    "ece": 0.132305
+  }
+]
