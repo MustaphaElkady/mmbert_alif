@@ -22,6 +22,7 @@ import os
 import random
 import sys
 import time
+from datetime import timedelta
 from functools import partial
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -117,7 +118,7 @@ def setup_distributed() -> Tuple[bool, int, int, int, torch.device]:
         backend = "gloo"
 
     if is_distributed and not dist.is_initialized():
-        dist.init_process_group(backend=backend)
+        dist.init_process_group(backend=backend, timeout=timedelta(minutes=60))
 
     return is_distributed, rank, local_rank, world_size, device
 
