@@ -208,6 +208,7 @@ class UnidirectionalALIFLayer(nn.Module):
         surrogate_alpha: float = 2.0,
         chunk_size: int = 256,
         chunk_threshold: int = 1024,
+        parallel_chunks: bool = False,
         use_jit: bool = True,
     ) -> None:
         super().__init__()
@@ -221,6 +222,7 @@ class UnidirectionalALIFLayer(nn.Module):
         self.surrogate_alpha = float(surrogate_alpha)
         self.chunk_size = int(chunk_size)
         self.chunk_threshold = int(chunk_threshold)
+        self.parallel_chunks = bool(parallel_chunks)
         self.use_jit = bool(use_jit)
 
         # Guardrail §3.2: LayerNorm before synaptic current projection
@@ -291,66 +293,93 @@ class UnidirectionalALIFLayer(nn.Module):
                 mask_f = attention_mask.float().unsqueeze(-1)  # [B, L, 1]
                 currents = currents * mask_f
 
-            # Time-major `[L, B, H]` for fast contiguous recurrence
-            currents_t = currents.transpose(0, 1).contiguous()
-            beta, rho, theta_0, gamma_eff = self.get_effective_params()
-
-            u_state = torch.zeros((bsz, self.hidden_size), dtype=torch.float32, device=x.device)
-            b_state = torch.zeros((bsz, self.hidden_size), dtype=torch.float32, device=x.device)
-            s_state = torch.zeros((bsz, self.hidden_size), dtype=torch.float32, device=x.device)
-
-            use_chunking = (self.chunk_size > 0) and (seq_len >= self.chunk_threshold) and (seq_len > self.chunk_size)
-            step_size = self.chunk_size if use_chunking else seq_len
-
-            spike_chunks = []
-            mem_chunks = []
-            margin_chunks = []
-
-            for start in range(0, seq_len, step_size):
-                end = min(seq_len, start + step_size)
-                c_chunk = currents_t[start:end]
-
-                if self.use_jit:
-                    if self.surrogate_type == "atan":
-                        s_c, u_c, m_c, u_state, b_state, s_state = _alif_chunk_atan_jit(
-                            c_chunk, beta, rho, theta_0, gamma_eff,
-                            u_state, b_state, s_state, self.surrogate_alpha,
-                        )
-                    else:
-                        s_c, u_c, m_c, u_state, b_state, s_state = _alif_chunk_fast_sigmoid_jit(
-                            c_chunk, beta, rho, theta_0, gamma_eff,
-                            u_state, b_state, s_state, self.surrogate_alpha,
-                        )
+            # Fast parallel-chunk mode: folds chunks into batch dim so GPU executes all chunks
+            # simultaneously in `chunk_size` steps instead of `seq_len` sequential kernel launches.
+            if self.parallel_chunks and self.chunk_size > 0 and seq_len > self.chunk_size:
+                pad_len = (self.chunk_size - (seq_len % self.chunk_size)) % self.chunk_size
+                if pad_len > 0:
+                    currents_p = torch.nn.functional.pad(currents, (0, 0, 0, pad_len))
                 else:
-                    # Pure-PyTorch fallback using explicit custom autograd Functions
-                    s_list, u_list, m_list = [], [], []
-                    for t in range(c_chunk.size(0)):
-                        theta_prev = theta_0 + gamma_eff * b_state
-                        u_state = beta * u_state + c_chunk[t] - theta_prev * s_state
-                        b_state = rho * b_state + s_state
-                        theta_t = theta_0 + gamma_eff * b_state
-                        margin = u_state - theta_t
-                        s_state = _surrogate_spike(margin, self.surrogate_type, self.surrogate_alpha)
-                        s_list.append(s_state)
-                        u_list.append(u_state)
-                        m_list.append(margin)
-                    s_c = torch.stack(s_list, dim=0)
-                    u_c = torch.stack(u_list, dim=0)
-                    m_c = torch.stack(m_list, dim=0)
+                    currents_p = currents
+                n_chunks = currents_p.size(1) // self.chunk_size
+                # [B * n_chunks, chunk_size, H] -> time-major [chunk_size, B * n_chunks, H]
+                c_par = currents_p.view(bsz * n_chunks, self.chunk_size, self.hidden_size).transpose(0, 1).contiguous()
+                beta, rho, theta_0, gamma_eff = self.get_effective_params()
+                u_init = torch.zeros((bsz * n_chunks, self.hidden_size), dtype=torch.float32, device=x.device)
+                b_init = torch.zeros_like(u_init)
+                s_init = torch.zeros_like(u_init)
 
-                spike_chunks.append(s_c)
-                mem_chunks.append(u_c)
-                margin_chunks.append(m_c)
+                if self.surrogate_type == "atan":
+                    s_p, u_p, m_p, _, _, _ = _alif_chunk_atan_jit(
+                        c_par, beta, rho, theta_0, gamma_eff, u_init, b_init, s_init, self.surrogate_alpha
+                    )
+                else:
+                    s_p, u_p, m_p, _, _, _ = _alif_chunk_fast_sigmoid_jit(
+                        c_par, beta, rho, theta_0, gamma_eff, u_init, b_init, s_init, self.surrogate_alpha
+                    )
 
-                # Detach carry-over state across chunks to prevent vanishing BPTT on L >= 1024
-                if use_chunking and end < seq_len:
-                    u_state = u_state.detach()
-                    b_state = b_state.detach()
-                    s_state = s_state.detach()
+                spikes = s_p.transpose(0, 1).contiguous().view(bsz, n_chunks * self.chunk_size, self.hidden_size)[:, :seq_len]
+                membranes = u_p.transpose(0, 1).contiguous().view(bsz, n_chunks * self.chunk_size, self.hidden_size)[:, :seq_len]
+                margins = m_p.transpose(0, 1).contiguous().view(bsz, n_chunks * self.chunk_size, self.hidden_size)[:, :seq_len]
+            else:
+                # Time-major `[L, B, H]` for sequential / carried-state chunked recurrence
+                currents_t = currents.transpose(0, 1).contiguous()
+                beta, rho, theta_0, gamma_eff = self.get_effective_params()
 
-            spikes = torch.cat(spike_chunks, dim=0).transpose(0, 1).contiguous()
-            membranes = torch.cat(mem_chunks, dim=0).transpose(0, 1).contiguous()
-            margins = torch.cat(margin_chunks, dim=0).transpose(0, 1).contiguous()
+                u_state = torch.zeros((bsz, self.hidden_size), dtype=torch.float32, device=x.device)
+                b_state = torch.zeros((bsz, self.hidden_size), dtype=torch.float32, device=x.device)
+                s_state = torch.zeros((bsz, self.hidden_size), dtype=torch.float32, device=x.device)
+
+                use_chunking = (self.chunk_size > 0) and (seq_len >= self.chunk_threshold) and (seq_len > self.chunk_size)
+                step_size = self.chunk_size if use_chunking else seq_len
+
+                spike_chunks = []
+                mem_chunks = []
+                margin_chunks = []
+
+                for start in range(0, seq_len, step_size):
+                    end = min(seq_len, start + step_size)
+                    c_chunk = currents_t[start:end]
+
+                    if self.use_jit:
+                        if self.surrogate_type == "atan":
+                            s_c, u_c, m_c, u_state, b_state, s_state = _alif_chunk_atan_jit(
+                                c_chunk, beta, rho, theta_0, gamma_eff,
+                                u_state, b_state, s_state, self.surrogate_alpha,
+                            )
+                        else:
+                            s_c, u_c, m_c, u_state, b_state, s_state = _alif_chunk_fast_sigmoid_jit(
+                                c_chunk, beta, rho, theta_0, gamma_eff,
+                                u_state, b_state, s_state, self.surrogate_alpha,
+                            )
+                    else:
+                        s_list, u_list, m_list = [], [], []
+                        for t in range(c_chunk.size(0)):
+                            theta_prev = theta_0 + gamma_eff * b_state
+                            u_state = beta * u_state + c_chunk[t] - theta_prev * s_state
+                            b_state = rho * b_state + s_state
+                            theta_t = theta_0 + gamma_eff * b_state
+                            margin = u_state - theta_t
+                            s_state = _surrogate_spike(margin, self.surrogate_type, self.surrogate_alpha)
+                            s_list.append(s_state)
+                            u_list.append(u_state)
+                            m_list.append(margin)
+                        s_c = torch.stack(s_list, dim=0)
+                        u_c = torch.stack(u_list, dim=0)
+                        m_c = torch.stack(m_list, dim=0)
+
+                    spike_chunks.append(s_c)
+                    mem_chunks.append(u_c)
+                    margin_chunks.append(m_c)
+
+                    if use_chunking and end < seq_len:
+                        u_state = u_state.detach()
+                        b_state = b_state.detach()
+                        s_state = s_state.detach()
+
+                spikes = torch.cat(spike_chunks, dim=0).transpose(0, 1).contiguous()
+                membranes = torch.cat(mem_chunks, dim=0).transpose(0, 1).contiguous()
+                margins = torch.cat(margin_chunks, dim=0).transpose(0, 1).contiguous()
 
             if attention_mask is not None:
                 mask_f = attention_mask.float().unsqueeze(-1)
@@ -377,6 +406,7 @@ class BidirectionalALIFLayer(nn.Module):
         surrogate_alpha: float = 2.0,
         chunk_size: int = 256,
         chunk_threshold: int = 1024,
+        parallel_chunks: bool = False,
         use_jit: bool = True,
     ) -> None:
         super().__init__()
@@ -395,6 +425,7 @@ class BidirectionalALIFLayer(nn.Module):
             surrogate_alpha=surrogate_alpha,
             chunk_size=chunk_size,
             chunk_threshold=chunk_threshold,
+            parallel_chunks=parallel_chunks,
             use_jit=use_jit,
         )
         self.fwd_alif = UnidirectionalALIFLayer(**kwargs)

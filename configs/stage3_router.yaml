@@ -10,6 +10,6 @@ router:
   upper_local_mask_mode: "distance_based"  # Options: distance_based, anchor_global
   surrogate_type: "atan"
   surrogate_alpha: 2.0
-  chunk_size: 256
+  chunk_size: 64                     # Parallel-chunk ALIF router window for real T4 wall-clock speedup
   head_type: "linear"                # Options: linear, multi_alif (for Stage 4 integration)
   log_interval: 50

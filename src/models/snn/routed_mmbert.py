@@ -159,7 +159,7 @@ class RoutedMmBertEncoder(nn.Module):
         lambda_rate: float = 0.5,
         surrogate_type: str = "atan",
         surrogate_alpha: float = 2.0,
-        chunk_size: int = 256,
+        chunk_size: int = 64,
         routing_mode: str = "packed",
         upper_local_mask_mode: str = "distance_based",
         use_jit: bool = True,
