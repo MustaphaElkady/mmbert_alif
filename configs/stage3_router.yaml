@@ -1,0 +1,15 @@
+# Stage 3 Mid-Network Bidirectional ALIF Token Router Defaults
+router:
+  router_type: "bi_alif"             # Options: none, bi_alif, bi_lif, topk_mlp
+  split_layer: 11                    # Inserted after 11th layer (0-indexed layer 10)
+  router_hidden_dim: 128             # Per-direction Bi-ALIF hidden dim
+  target_tau: 0.6                    # Target token keep-rate (e.g., 0.4, 0.6, 0.8)
+  lambda_rate: 0.5                   # Weight on (keep_rate - target_tau)^2 budget loss
+  lambda_rate_warmup: true           # Anneal lambda_rate 0.1 -> 1.0 during Epoch 1
+  routing_mode: "packed"             # Options: packed (fixed-budget STE), soft_mask
+  upper_local_mask_mode: "distance_based"  # Options: distance_based, anchor_global
+  surrogate_type: "atan"
+  surrogate_alpha: 2.0
+  chunk_size: 256
+  head_type: "linear"                # Options: linear, multi_alif (for Stage 4 integration)
+  log_interval: 50

@@ -415,6 +415,10 @@ class ArabicQADataset(Dataset):
                         continue
                     neg_chunks_kept += 1
 
+                # Index of first context token so [0 .. question_end_idx] (CLS + question + SEP) is protected
+                ctx_positions = [i for i, s in enumerate(seq_ids) if s == 1]
+                question_end_idx = ctx_positions[0] if ctx_positions else min(len(raw_ids) - 1, 1)
+
                 feat: Dict[str, Any] = {
                     "example_id": ex.example_id,
                     "example_idx": ex_idx,
@@ -423,6 +427,7 @@ class ArabicQADataset(Dataset):
                     "end_position": end_position,
                     "is_impossible": chunk_is_impossible,
                     "cls_index": cls_index,
+                    "question_end_idx": question_end_idx,
                 }
                 if not self.is_training:
                     ctx_mask = np.fromiter((s == 1 for s in seq_ids), dtype=np.bool_, count=len(seq_ids))
@@ -457,12 +462,19 @@ class ArabicQADataset(Dataset):
             context_mask = torch.ones((seq_len,), dtype=torch.long)
             offset_mapping = []
 
+        q_end = int(feat.get("question_end_idx", 1))
+        protected_mask = torch.zeros((seq_len,), dtype=torch.long)
+        protected_mask[: min(seq_len, max(1, q_end))] = 1
+        if seq_len > 0:
+            protected_mask[seq_len - 1] = 1  # Trailing [SEP]
+
         return {
             "example_id": feat["example_id"],
             "example_idx": feat["example_idx"],
             "input_ids": input_ids,
             "attention_mask": torch.ones((seq_len,), dtype=torch.long),
             "context_mask": context_mask,
+            "protected_mask": protected_mask,
             "offset_mapping": offset_mapping,
             "start_position": torch.tensor(feat["start_position"], dtype=torch.long),
             "end_position": torch.tensor(feat["end_position"], dtype=torch.long),
@@ -479,6 +491,7 @@ def qa_collate_fn(batch: List[Dict[str, Any]], pad_token_id: int = 0) -> Dict[st
     input_ids = torch.full((batch_size, max_len), pad_token_id, dtype=torch.long)
     attention_mask = torch.zeros((batch_size, max_len), dtype=torch.long)
     context_mask = torch.zeros((batch_size, max_len), dtype=torch.long)
+    protected_mask = torch.zeros((batch_size, max_len), dtype=torch.long)
     start_positions = torch.zeros((batch_size,), dtype=torch.long)
     end_positions = torch.zeros((batch_size,), dtype=torch.long)
     is_impossible = torch.zeros((batch_size,), dtype=torch.float32)
@@ -493,6 +506,10 @@ def qa_collate_fn(batch: List[Dict[str, Any]], pad_token_id: int = 0) -> Dict[st
         input_ids[i, :L] = item["input_ids"]
         attention_mask[i, :L] = item["attention_mask"]
         context_mask[i, :L] = item["context_mask"]
+        if "protected_mask" in item:
+            protected_mask[i, :L] = item["protected_mask"]
+        else:
+            protected_mask[i, 0] = 1
         start_positions[i] = item["start_position"]
         end_positions[i] = item["end_position"]
         is_impossible[i] = item["is_impossible"]
@@ -507,6 +524,7 @@ def qa_collate_fn(batch: List[Dict[str, Any]], pad_token_id: int = 0) -> Dict[st
         "input_ids": input_ids,
         "attention_mask": attention_mask,
         "context_mask": context_mask,
+        "protected_mask": protected_mask,
         "offset_mapping": offset_mappings,
         "start_positions": start_positions,
         "end_positions": end_positions,

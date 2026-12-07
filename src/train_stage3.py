@@ -1,0 +1,633 @@
+"""Stage 3 DDP-ready FP16 Trainer: Mid-Network Bi-ALIF Token Router with Residual Bypass.
+
+Supports:
+- `--router_type {none, bi_alif, bi_lif, topk_mlp}` at `--split_layer 11`
+- `--target_tau {0.4, 0.6, 0.8}` with spike-rate budget loss & Epoch-1 annealing
+- `--head_type {linear, multi_alif}` (enabling both Stage 3 standalone and Stage 4 full integration)
+- Long-context `tydiqa_ar` (2048-4096), `arabicaqa`, and `wojood_ner` on Kaggle GPU T4 x2
+- Logs empirical `keep_rate`, `token_adjacency_rate`, `rate_loss`, `router_firing_rate`,
+  `f1`, `tuned_f1`, `no_ans_f1`, `ece`, and `peak_vram_mb` every epoch.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import math
+import sys
+import time
+from functools import partial
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+import torch
+import torch.distributed as dist
+import torch.nn as nn
+import torch.nn.functional as F
+from torch.nn.parallel import DistributedDataParallel as DDP
+from torch.utils.data import DataLoader, DistributedSampler
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from src.data.qa_loader import (
+    ArabicQADataset,
+    QAExample,
+    create_synthetic_qa_examples,
+    load_arabicaqa,
+    load_tydiqa_arabic,
+    qa_collate_fn,
+)
+from src.data.simple_tokenizer import SimpleArabicTokenizer
+from src.data.wojood_loader import (
+    WojoodDataset,
+    WojoodLabelSchema,
+    create_synthetic_wojood_examples,
+    load_wojood_splits,
+    wojood_collate_fn,
+)
+from src.models.heads.control_heads import (
+    build_stage2_ner_head,
+    build_stage2_qa_head,
+)
+from src.models.mmbert_baseline import (
+    ALLOWED_T4_ATTN_IMPLS,
+    TinyModernBertBackbone,
+    enable_gradient_checkpointing_safe,
+    freeze_embedding_table,
+    inspect_mmbert_architecture,
+    load_mmbert_backbone,
+)
+from src.models.snn.routed_mmbert import RoutedMmBertEncoder, RoutedMmBertTaskModel
+from src.train_baseline import (
+    build_optimizer_and_scheduler,
+    cleanup_distributed,
+    create_grad_scaler,
+    evaluate_extractive_qa,
+    evaluate_wojood_ner,
+    get_amp_autocast,
+    load_yaml_config,
+    save_checkpoint,
+    seed_everything,
+    setup_distributed,
+    str2bool,
+)
+
+logger = logging.getLogger("stage3_train")
+
+
+class _LinearNERHeadAdapter(nn.Module):
+    """Thin linear NER head matching Stage 2/3 `(hidden_states, attention_mask, ...)` contract."""
+
+    def __init__(self, hidden_size: int, num_labels: int, ner_mode: str = "nested", dropout: float = 0.1, pos_weight: float = 2.0) -> None:
+        super().__init__()
+        self.ner_mode = ner_mode
+        self.num_labels = num_labels
+        self.dropout = nn.Dropout(dropout)
+        self.classifier = nn.Linear(hidden_size, num_labels)
+        self.register_buffer("pos_weight_tensor", torch.full((num_labels,), float(pos_weight), dtype=torch.float32), persistent=False)
+
+    def forward(
+        self,
+        hidden_states: torch.Tensor,
+        attention_mask: Optional[torch.Tensor] = None,
+        labels: Optional[torch.Tensor] = None,
+        loss_mask: Optional[torch.Tensor] = None,
+    ) -> Dict[str, Any]:
+        logits = self.classifier(self.dropout(hidden_states))
+        loss = None
+        if labels is not None:
+            if self.ner_mode == "nested":
+                bce = F.binary_cross_entropy_with_logits(
+                    logits.float(), labels.float(),
+                    pos_weight=self.pos_weight_tensor.to(device=logits.device, dtype=torch.float32),
+                    reduction="none",
+                )
+                if loss_mask is not None:
+                    mask = loss_mask.float().unsqueeze(-1)
+                    loss = (bce * mask).sum() / (mask.sum().clamp_min(1.0) * self.num_labels)
+                else:
+                    loss = bce.mean()
+            else:
+                loss = F.cross_entropy(logits.float().view(-1, self.num_labels), labels.long().view(-1), ignore_index=-100)
+        return {"loss": loss, "logits": logits}
+
+
+class _LinearQAHeadAdapter(nn.Module):
+    """Thin linear Extractive QA + NoAns head matching Stage 2/3 contract."""
+
+    def __init__(self, hidden_size: int, dropout: float = 0.1, no_ans_loss_weight: float = 1.0, no_ans_pos_weight: float = 1.0) -> None:
+        super().__init__()
+        self.no_ans_loss_weight = float(no_ans_loss_weight)
+        self.dropout = nn.Dropout(dropout)
+        self.qa_outputs = nn.Linear(hidden_size, 2)
+        self.no_ans_head = nn.Sequential(
+            nn.Dropout(dropout),
+            nn.Linear(hidden_size, hidden_size // 2),
+            nn.GELU(),
+            nn.Dropout(dropout),
+            nn.Linear(hidden_size // 2, 1),
+        )
+        self.register_buffer("no_ans_pos_weight_tensor", torch.tensor([float(no_ans_pos_weight)], dtype=torch.float32), persistent=False)
+
+    def forward(
+        self,
+        hidden_states: torch.Tensor,
+        attention_mask: Optional[torch.Tensor] = None,
+        start_positions: Optional[torch.Tensor] = None,
+        end_positions: Optional[torch.Tensor] = None,
+        is_impossible: Optional[torch.Tensor] = None,
+    ) -> Dict[str, Any]:
+        span_logits = self.qa_outputs(self.dropout(hidden_states))
+        start_logits, end_logits = span_logits.split(1, dim=-1)
+        start_logits, end_logits = start_logits.squeeze(-1), end_logits.squeeze(-1)
+        no_ans_logit = self.no_ans_head(hidden_states[:, 0, :]).squeeze(-1)
+
+        loss, span_loss, no_ans_loss = None, None, None
+        if start_positions is not None and end_positions is not None:
+            seq_len = start_logits.size(1)
+            span_loss = 0.5 * (
+                F.cross_entropy(start_logits.float(), start_positions.clamp(0, seq_len - 1))
+                + F.cross_entropy(end_logits.float(), end_positions.clamp(0, seq_len - 1))
+            )
+            loss = span_loss
+            if is_impossible is not None:
+                no_ans_loss = F.binary_cross_entropy_with_logits(
+                    no_ans_logit.float(),
+                    is_impossible.float(),
+                    pos_weight=self.no_ans_pos_weight_tensor.to(device=no_ans_logit.device, dtype=torch.float32),
+                )
+                loss = span_loss + self.no_ans_loss_weight * no_ans_loss
+        return {
+            "loss": loss,
+            "span_loss": span_loss,
+            "no_ans_loss": no_ans_loss,
+            "start_logits": start_logits,
+            "end_logits": end_logits,
+            "no_ans_logit": no_ans_logit,
+        }
+
+
+def parse_stage3_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Stage 3 Trainer: Bi-ALIF Token Router (Kaggle T4 x2)")
+    parser.add_argument("--task", type=str, choices=["tydiqa_ar", "arabicaqa", "wojood_ner"], default=None)
+    parser.add_argument("--router_type", type=str, choices=["none", "bi_alif", "bi_lif", "topk_mlp"], default="bi_alif")
+    parser.add_argument("--head_type", type=str, choices=["linear", "multi_alif"], default="linear")
+    parser.add_argument("--config", type=str, default=None)
+    parser.add_argument("--router_config", type=str, default="configs/stage3_router.yaml")
+    parser.add_argument("--hardware_config", type=str, default="configs/kaggle_t4x2.yaml")
+    parser.add_argument("--model_name_or_path", type=str, default=None)
+    parser.add_argument("--attn_implementation", type=str, choices=list(ALLOWED_T4_ATTN_IMPLS), default=None)
+    parser.add_argument("--freeze_embeddings", type=str2bool, default=True)
+    parser.add_argument("--gradient_checkpointing", type=str2bool, default=True)
+    parser.add_argument("--fp16", type=str2bool, default=True)
+    parser.add_argument("--split_layer", type=int, default=None)
+    parser.add_argument("--router_hidden_dim", type=int, default=None)
+    parser.add_argument("--target_tau", type=float, default=None)
+    parser.add_argument("--lambda_rate", type=float, default=None)
+    parser.add_argument("--routing_mode", type=str, choices=["packed", "soft_mask"], default=None)
+    parser.add_argument("--upper_local_mask_mode", type=str, choices=["distance_based", "anchor_global"], default=None)
+    parser.add_argument("--max_length", type=int, default=None)
+    parser.add_argument("--epochs", type=int, default=None)
+    parser.add_argument("--batch_size", type=int, default=None)
+    parser.add_argument("--grad_accum", type=int, default=None)
+    parser.add_argument("--lr", type=float, default=None)
+    parser.add_argument("--head_lr", type=float, default=None)
+    parser.add_argument("--seed", type=int, default=None)
+    parser.add_argument("--output_dir", type=str, default=None)
+    parser.add_argument("--resume_from", type=str, default=None)
+    parser.add_argument("--dry_run", action="store_true")
+    parser.add_argument("--tiny_dummy_model", action="store_true")
+    return parser.parse_args()
+
+
+def run_stage3_training(args: argparse.Namespace) -> Dict[str, Any]:
+    is_distributed, rank, local_rank, world_size, device = setup_distributed()
+    is_main = rank == 0
+
+    logging.basicConfig(
+        level=logging.INFO if is_main else logging.WARNING,
+        format=f"[Rank {rank}] %(asctime)s | %(levelname)s | %(message)s",
+        datefmt="%H:%M:%S",
+        force=True,
+    )
+
+    try:
+        hw_cfg = load_yaml_config(args.hardware_config).get("hardware", {}) if Path(args.hardware_config).exists() else {}
+        if hw_cfg.get("bf16", False):
+            raise ValueError("BF16 is strictly forbidden on NVIDIA T4 (sm_75). Set bf16: false and fp16: true.")
+
+        task_cfg = load_yaml_config(args.config) if args.config else {}
+        rt_cfg = load_yaml_config(args.router_config).get("router", {}) if Path(args.router_config).exists() else {}
+
+        task = args.task or task_cfg.get("task")
+        if not task:
+            raise ValueError("Please specify --task {tydiqa_ar, arabicaqa, wojood_ner} or --config.")
+
+        ds_cfg = task_cfg.get("dataset", {})
+        tr_cfg = task_cfg.get("training", {})
+
+        router_type = args.router_type or rt_cfg.get("router_type", "bi_alif")
+        head_type = args.head_type or rt_cfg.get("head_type", "linear")
+        split_layer = args.split_layer if args.split_layer is not None else int(rt_cfg.get("split_layer", 11))
+        router_hidden_dim = args.router_hidden_dim or int(
+            rt_cfg.get("router_hidden_dim", 32 if args.tiny_dummy_model else 128)
+        )
+        target_tau = args.target_tau if args.target_tau is not None else float(rt_cfg.get("target_tau", 0.6))
+        lambda_rate = args.lambda_rate if args.lambda_rate is not None else float(rt_cfg.get("lambda_rate", 0.5))
+        routing_mode = args.routing_mode or rt_cfg.get("routing_mode", "packed")
+        upper_local_mask_mode = args.upper_local_mask_mode or rt_cfg.get("upper_local_mask_mode", "distance_based")
+        lambda_rate_warmup = bool(rt_cfg.get("lambda_rate_warmup", True))
+        log_interval = int(rt_cfg.get("log_interval", 50))
+
+        model_name = args.model_name_or_path or task_cfg.get("model_name_or_path", "jhu-clsp/mmbert-base")
+        attn_impl = args.attn_implementation or hw_cfg.get("attn_implementation", "sdpa")
+        freeze_emb = args.freeze_embeddings
+        grad_ckpt = args.gradient_checkpointing
+        use_fp16 = args.fp16 and device.type == "cuda"
+        seed = args.seed if args.seed is not None else int(hw_cfg.get("seed", 42))
+        tau_tag = str(target_tau).replace(".", "p")
+        output_dir = Path(args.output_dir or f"outputs/stage3_{task}_{router_type}_tau{tau_tag}_{head_type}")
+
+        epochs = 1 if args.dry_run else (args.epochs or int(tr_cfg.get("epochs", 3)))
+        batch_size = args.batch_size or int(tr_cfg.get("per_device_train_batch_size", 2))
+        eval_batch_size = int(tr_cfg.get("per_device_eval_batch_size", max(2, batch_size)))
+        grad_accum = 1 if args.dry_run else (args.grad_accum or int(tr_cfg.get("gradient_accumulation_steps", 8)))
+        lr = args.lr or float(tr_cfg.get("learning_rate", 2e-5))
+        head_lr = args.head_lr or float(tr_cfg.get("head_learning_rate", 1e-4))
+        weight_decay = float(tr_cfg.get("weight_decay", 0.01))
+        warmup_ratio = float(tr_cfg.get("warmup_ratio", 0.1))
+        max_grad_norm = float(tr_cfg.get("max_grad_norm", 1.0))
+        dropout = float(tr_cfg.get("dropout", 0.1))
+        num_workers = 0 if (args.dry_run or device.type == "cpu") else int(hw_cfg.get("num_workers", 2))
+        keep_last_n = int(hw_cfg.get("keep_last_n_checkpoints", 2))
+
+        seed_everything(seed, rank=rank)
+        if is_main:
+            output_dir.mkdir(parents=True, exist_ok=True)
+            logger.info(
+                "Starting Stage 3 | task=%s | router=%s | head=%s | split=%d | tau=%.2f | mode=%s | "
+                "device=%s | world_size=%d | fp16=%s | dry_run=%s",
+                task, router_type, head_type, split_layer, target_tau, routing_mode,
+                device, world_size, use_fp16, args.dry_run,
+            )
+
+        # 1. Load Tokenizer & Backbone
+        if args.tiny_dummy_model:
+            tokenizer = SimpleArabicTokenizer(vocab_size=2048)
+            backbone: nn.Module = TinyModernBertBackbone(vocab_size=2048, hidden_size=128, num_hidden_layers=4)
+            if freeze_emb:
+                freeze_embedding_table(backbone)
+            if grad_ckpt:
+                enable_gradient_checkpointing_safe(backbone, embeddings_frozen=freeze_emb)
+            arch_info = inspect_mmbert_architecture(backbone)
+        else:
+            from transformers import AutoTokenizer
+
+            tokenizer = AutoTokenizer.from_pretrained(model_name, use_fast=True)
+            backbone, arch_info = load_mmbert_backbone(
+                model_name_or_path=model_name,
+                attn_implementation=attn_impl,
+                freeze_embeddings=freeze_emb,
+                gradient_checkpointing=grad_ckpt,
+            )
+
+        hidden_size = int(backbone.config.hidden_size)
+        pad_token_id = getattr(tokenizer, "pad_token_id", 0) or 0
+
+        routed_encoder = RoutedMmBertEncoder(
+            backbone=backbone,
+            router_type=router_type,
+            split_layer=split_layer,
+            router_hidden_dim=router_hidden_dim,
+            target_tau=target_tau,
+            lambda_rate=lambda_rate,
+            surrogate_type=str(rt_cfg.get("surrogate_type", "atan")),
+            surrogate_alpha=float(rt_cfg.get("surrogate_alpha", 2.0)),
+            chunk_size=int(rt_cfg.get("chunk_size", 256)),
+            routing_mode=routing_mode,
+            upper_local_mask_mode=upper_local_mask_mode,
+        )
+
+        # 2. Load Datasets & Task Head
+        schema: Optional[WojoodLabelSchema] = None
+        eval_qa_examples: Optional[List[QAExample]] = None
+
+        if task == "wojood_ner":
+            ner_mode = ds_cfg.get("ner_mode", "nested")
+            max_length = args.max_length or int(ds_cfg.get("max_length", 512))
+            if args.dry_run:
+                train_ex, schema = create_synthetic_wojood_examples(num_examples=40, ner_mode=ner_mode)
+                val_ex, _ = create_synthetic_wojood_examples(num_examples=12, ner_mode=ner_mode)
+            else:
+                splits, schema = load_wojood_splits(
+                    dataset_name=ds_cfg.get("name", "SinaLab/Wojood"),
+                    ner_mode=ner_mode,
+                    entity_types=ds_cfg.get("entity_types"),
+                    data_dir=ds_cfg.get("data_dir"),
+                )
+                train_ex = splits["train"]
+                val_ex = splits.get("validation", splits.get("test", train_ex[:100]))
+
+            train_ds = WojoodDataset(train_ex, tokenizer, schema, max_length=max_length)
+            val_ds = WojoodDataset(val_ex, tokenizer, schema, max_length=max_length)
+            collate_fn = partial(wojood_collate_fn, pad_token_id=pad_token_id)
+
+            if head_type == "multi_alif":
+                head, _ = build_stage2_ner_head(
+                    head_type="multi_alif",
+                    input_dim=hidden_size,
+                    num_labels=schema.num_labels,
+                    ner_mode=ner_mode,
+                    branch_hidden_dim=32 if args.tiny_dummy_model else 192,
+                    fused_dim=64 if args.tiny_dummy_model else 384,
+                    dropout=dropout,
+                )
+            else:
+                head = _LinearNERHeadAdapter(hidden_size, schema.num_labels, ner_mode=ner_mode, dropout=dropout)
+            model: nn.Module = RoutedMmBertTaskModel(routed_encoder, head, task_type="ner")
+            eval_metric_key = tr_cfg.get("eval_metric", "nested_micro_f1")
+        else:
+            default_max_len = 2048 if task == "tydiqa_ar" else 512
+            max_length = args.max_length or int(ds_cfg.get("max_length", default_max_len))
+            doc_stride = int(ds_cfg.get("doc_stride", 512 if task == "tydiqa_ar" else 128))
+            if args.dry_run:
+                max_length = min(max_length, 256 if args.tiny_dummy_model else max_length)
+                train_qa = create_synthetic_qa_examples(num_examples=32, long_context=(task == "tydiqa_ar"))
+                eval_qa_examples = create_synthetic_qa_examples(num_examples=12, long_context=(task == "tydiqa_ar"))
+            elif task == "tydiqa_ar":
+                train_qa = load_tydiqa_arabic(split="train", keep_unanswerable=True)
+                eval_qa_examples = load_tydiqa_arabic(split="validation", keep_unanswerable=True)
+            else:
+                train_qa = load_arabicaqa(
+                    split="train",
+                    data_dir=ds_cfg.get("data_dir", "data/arabicaqa"),
+                    file_name=ds_cfg.get("train_file"),
+                    hf_fallback=ds_cfg.get("hf_fallback"),
+                )
+                eval_qa_examples = load_arabicaqa(
+                    split="validation",
+                    data_dir=ds_cfg.get("data_dir", "data/arabicaqa"),
+                    file_name=ds_cfg.get("validation_file"),
+                    hf_fallback=ds_cfg.get("hf_fallback"),
+                )
+
+            train_ds = ArabicQADataset(train_qa, tokenizer, max_length=max_length, doc_stride=doc_stride, is_training=True)
+            del train_qa
+            val_ds = (
+                ArabicQADataset(eval_qa_examples, tokenizer, max_length=max_length, doc_stride=doc_stride, is_training=False)
+                if is_main
+                else ArabicQADataset([], tokenizer, max_length=max_length, doc_stride=doc_stride, is_training=False)
+            )
+            if not is_main:
+                eval_qa_examples = []
+            collate_fn = partial(qa_collate_fn, pad_token_id=pad_token_id)
+
+            raw_pos_w = tr_cfg.get("no_ans_pos_weight", "auto" if task == "arabicaqa" else 1.0)
+            if str(raw_pos_w).lower() == "auto":
+                n_no = sum(1 for f in train_ds.features if f["is_impossible"] > 0.5)
+                no_ans_pos_weight = float(min(25.0, max(1.0, (len(train_ds.features) - n_no) / max(1, n_no))))
+            else:
+                no_ans_pos_weight = float(raw_pos_w)
+
+            if head_type == "multi_alif":
+                head, _ = build_stage2_qa_head(
+                    head_type="multi_alif",
+                    input_dim=hidden_size,
+                    branch_hidden_dim=32 if args.tiny_dummy_model else 192,
+                    fused_dim=64 if args.tiny_dummy_model else 384,
+                    dropout=dropout,
+                    no_ans_loss_weight=float(tr_cfg.get("no_ans_loss_weight", 1.0)),
+                    no_ans_pos_weight=no_ans_pos_weight,
+                )
+            else:
+                head = _LinearQAHeadAdapter(
+                    hidden_size, dropout=dropout,
+                    no_ans_loss_weight=float(tr_cfg.get("no_ans_loss_weight", 1.0)),
+                    no_ans_pos_weight=no_ans_pos_weight,
+                )
+            model = RoutedMmBertTaskModel(routed_encoder, head, task_type="qa")
+            eval_metric_key = tr_cfg.get("eval_metric", "f1")
+
+        if is_main:
+            with open(output_dir / "architecture_summary.json", "w", encoding="utf-8") as f:
+                json.dump({"backbone": arch_info, "router": routed_encoder.router_info, "head_type": head_type}, f, indent=2)
+
+        model.to(device)
+        if is_distributed:
+            model = DDP(
+                model,
+                device_ids=[local_rank] if device.type == "cuda" else None,
+                output_device=local_rank if device.type == "cuda" else None,
+                find_unused_parameters=True,  # Safe when residual_bypass or unused router branches exist
+            )
+
+        train_sampler = DistributedSampler(train_ds, num_replicas=world_size, rank=rank, shuffle=True) if is_distributed else None
+        train_loader = DataLoader(
+            train_ds, batch_size=batch_size, shuffle=(train_sampler is None),
+            sampler=train_sampler, num_workers=num_workers, pin_memory=(device.type == "cuda"), collate_fn=collate_fn,
+        )
+        val_loader = DataLoader(
+            val_ds, batch_size=eval_batch_size, shuffle=False,
+            num_workers=num_workers, pin_memory=(device.type == "cuda"), collate_fn=collate_fn,
+        )
+
+        steps_per_epoch = 10 if args.dry_run else max(1, math.ceil(len(train_loader) / grad_accum))
+        total_steps = steps_per_epoch * epochs
+        optimizer, scheduler = build_optimizer_and_scheduler(model, lr, head_lr, weight_decay, total_steps, warmup_ratio)
+        scaler = create_grad_scaler(device, use_fp16)
+
+        start_epoch, global_step, best_metric = 1, 0, -1.0
+        history: List[Dict[str, Any]] = []
+        raw_model_ref = model.module if isinstance(model, DDP) else model
+
+        resume_path = (output_dir / "latest_checkpoint.pt") if args.resume_from == "auto" else (Path(args.resume_from) if args.resume_from else None)
+        if resume_path and resume_path.exists():
+            ckpt = torch.load(resume_path, map_location=device, weights_only=False)
+            raw_model_ref.load_state_dict(ckpt["model_state_dict"])
+            optimizer.load_state_dict(ckpt["optimizer_state_dict"])
+            scheduler.load_state_dict(ckpt["scheduler_state_dict"])
+            if ckpt.get("scaler_state_dict") is not None:
+                scaler.load_state_dict(ckpt["scaler_state_dict"])
+            start_epoch = int(ckpt["epoch"]) + 1
+            global_step = int(ckpt["global_step"])
+            best_metric = float(ckpt.get("best_metric", -1.0))
+
+        history_path = output_dir / "metrics_history.json"
+        if history_path.exists() and start_epoch > 1:
+            with open(history_path, "r", encoding="utf-8") as f:
+                history = json.load(f)
+
+        final_metrics: Dict[str, Any] = {}
+        for epoch in range(start_epoch, epochs + 1):
+            if train_sampler is not None:
+                train_sampler.set_epoch(epoch)
+
+            model.train()
+            optimizer.zero_grad(set_to_none=True)
+            epoch_loss = 0.0
+            keep_acc, adj_acc, rloss_acc, rfr_acc = 0.0, 0.0, 0.0, 0.0
+            stat_n = 0
+            opt_steps = 0
+            t0 = time.perf_counter()
+
+            if device.type == "cuda":
+                torch.cuda.reset_peak_memory_stats(device)
+
+            for step_idx, batch in enumerate(train_loader, start=1):
+                if epoch == 1:
+                    prog = min(1.0, float(opt_steps) / float(max(1, steps_per_epoch)))
+                    raw_model_ref.set_gamma_scale(0.1 + 0.9 * prog)
+                    if lambda_rate_warmup:
+                        raw_model_ref.set_rate_loss_scale(0.1 + 0.9 * prog)
+                else:
+                    raw_model_ref.set_gamma_scale(1.0)
+                    raw_model_ref.set_rate_loss_scale(1.0)
+
+                input_ids = batch["input_ids"].to(device, non_blocking=True)
+                attention_mask = batch["attention_mask"].to(device, non_blocking=True)
+
+                if "protected_mask" in batch:
+                    protected_mask = batch["protected_mask"].to(device, non_blocking=True)
+                else:
+                    protected_mask = torch.zeros_like(attention_mask)
+                    protected_mask[:, 0] = 1  # Always protect [CLS]
+
+                with get_amp_autocast(device, use_fp16):
+                    if task == "wojood_ner":
+                        outputs = model(
+                            input_ids=input_ids,
+                            attention_mask=attention_mask,
+                            protected_mask=protected_mask,
+                            labels=batch["labels"].to(device, non_blocking=True),
+                            loss_mask=batch["loss_mask"].to(device, non_blocking=True),
+                        )
+                    else:
+                        outputs = model(
+                            input_ids=input_ids,
+                            attention_mask=attention_mask,
+                            protected_mask=protected_mask,
+                            start_positions=batch["start_positions"].to(device, non_blocking=True),
+                            end_positions=batch["end_positions"].to(device, non_blocking=True),
+                            is_impossible=batch["is_impossible"].to(device, non_blocking=True),
+                        )
+                    loss = outputs["loss"] / grad_accum
+
+                scaler.scale(loss).backward()
+                epoch_loss += float(outputs["loss"].item())
+
+                if "keep_rate" in outputs:
+                    keep_acc += float(outputs["keep_rate"].item())
+                    adj_acc += float(outputs["token_adjacency_rate"].item())
+                    rloss_acc += float(outputs["rate_loss"].item())
+                    rfr_acc += float(outputs["router_firing_rate"].item())
+                    stat_n += 1
+
+                if step_idx % grad_accum == 0 or step_idx == len(train_loader):
+                    scaler.unscale_(optimizer)
+                    torch.nn.utils.clip_grad_norm_([p for p in model.parameters() if p.requires_grad], max_grad_norm)
+                    scaler.step(optimizer)
+                    scaler.update()
+                    optimizer.zero_grad(set_to_none=True)
+                    scheduler.step()
+                    global_step += 1
+                    opt_steps += 1
+
+                    if is_main and (global_step % log_interval == 0 or args.dry_run):
+                        rt_msg = ""
+                        if "keep_rate" in outputs:
+                            rt_msg = (
+                                f" | keep={float(outputs['keep_rate'].item()):.3f}"
+                                f" | adj={float(outputs['token_adjacency_rate'].item()):.3f}"
+                                f" | r_loss={float(outputs['rate_loss'].item()):.4f}"
+                            )
+                        logger.info(
+                            "Epoch %d | Step %d | loss=%.4f | lr=%.2e%s",
+                            epoch, global_step, float(outputs["loss"].item()), scheduler.get_last_lr()[0], rt_msg,
+                        )
+                    if args.dry_run and opt_steps >= 10:
+                        break
+
+            elapsed_sec = time.perf_counter() - t0
+            avg_train_loss = epoch_loss / max(1, step_idx)
+            peak_vram_mb = torch.cuda.max_memory_allocated(device) / (1024**2) if device.type == "cuda" else 0.0
+
+            router_epoch_stats = (
+                {
+                    "empirical_keep_rate": round(keep_acc / stat_n, 4),
+                    "token_adjacency_rate": round(adj_acc / stat_n, 4),
+                    "mean_rate_loss": round(rloss_acc / stat_n, 6),
+                    "router_firing_rate": round(rfr_acc / stat_n, 4),
+                }
+                if stat_n > 0
+                else {}
+            )
+
+            if is_distributed:
+                dist.barrier()
+
+            if is_main:
+                if task == "wojood_ner":
+                    eval_metrics = evaluate_wojood_ner(
+                        raw_model_ref, val_loader, schema=schema, device=device, use_fp16=use_fp16,  # type: ignore[arg-type]
+                        pred_threshold=float(tr_cfg.get("pred_threshold", 0.5)),
+                    )
+                else:
+                    eval_metrics = evaluate_extractive_qa(
+                        raw_model_ref, val_loader, examples=eval_qa_examples or [], device=device, use_fp16=use_fp16,
+                        max_answer_length=int(ds_cfg.get("max_answer_length", 64)),
+                        no_ans_threshold=float(tr_cfg.get("no_ans_threshold", 0.5)),
+                        tune_no_ans_threshold=bool(tr_cfg.get("tune_no_ans_threshold", True)),
+                    )
+
+                current_score = float(eval_metrics.get(eval_metric_key, 0.0))
+                is_best = current_score >= best_metric
+                if is_best:
+                    best_metric = current_score
+
+                epoch_record = {
+                    "epoch": epoch,
+                    "router_type": router_type,
+                    "head_type": head_type,
+                    "target_tau": target_tau,
+                    "global_step": global_step,
+                    "train_loss": round(avg_train_loss, 6),
+                    "epoch_time_sec": round(elapsed_sec, 2),
+                    "peak_vram_mb": round(peak_vram_mb, 2),
+                    "best_metric_name": eval_metric_key,
+                    "best_metric_value": round(best_metric, 6),
+                    **router_epoch_stats,
+                    **eval_metrics,
+                }
+                history.append(epoch_record)
+                final_metrics = epoch_record
+
+                with open(output_dir / f"metrics_epoch_{epoch}.json", "w", encoding="utf-8") as f:
+                    json.dump(epoch_record, f, indent=2, ensure_ascii=False)
+                with open(history_path, "w", encoding="utf-8") as f:
+                    json.dump(history, f, indent=2, ensure_ascii=False)
+
+                save_checkpoint(
+                    output_dir, epoch, global_step, model, optimizer, scheduler, scaler,
+                    best_metric, epoch_record, is_best, keep_last_n=keep_last_n,
+                )
+                logger.info(
+                    "Stage 3 (%s, tau=%.2f) Epoch %d Done (%.1fs, VRAM=%.1f MB) | %s=%.4f | keep=%.3f | adj=%.3f",
+                    router_type, target_tau, epoch, elapsed_sec, peak_vram_mb,
+                    eval_metric_key, current_score,
+                    router_epoch_stats.get("empirical_keep_rate", 1.0),
+                    router_epoch_stats.get("token_adjacency_rate", 1.0),
+                )
+
+            if is_distributed:
+                dist.barrier()
+
+        return final_metrics
+    finally:
+        cleanup_distributed(is_distributed)
+
+
+if __name__ == "__main__":
+    run_stage3_training(parse_stage3_args())
