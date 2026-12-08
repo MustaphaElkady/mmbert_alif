@@ -6,7 +6,7 @@
     "upper_seq_len": 512,
     "empirical_keep_rate": 1.0,
     "token_adjacency_rate": 1.0,
-    "ms_per_doc": 28.533,
+    "ms_per_doc": 31.952,
     "peak_vram_mb": 1440.32,
     "dense_upper_gflops": 61.1026,
     "packed_upper_gflops": 61.1026,
@@ -20,12 +20,12 @@
     "upper_seq_len": 410,
     "empirical_keep_rate": 0.8008,
     "token_adjacency_rate": 0.8117,
-    "ms_per_doc": 26.997,
+    "ms_per_doc": 29.895,
     "peak_vram_mb": 1439.85,
     "dense_upper_gflops": 61.1026,
     "packed_upper_gflops": 48.4159,
     "upper_flops_reduction_pct": 20.76,
-    "speedup_vs_dense": 1.057
+    "speedup_vs_dense": 1.069
   },
   {
     "router_type": "topk_mlp",
@@ -33,13 +33,13 @@
     "target_tau": 0.6,
     "upper_seq_len": 308,
     "empirical_keep_rate": 0.6016,
-    "token_adjacency_rate": 0.6645,
-    "ms_per_doc": 27.287,
+    "token_adjacency_rate": 0.6417,
+    "ms_per_doc": 30.04,
     "peak_vram_mb": 1435.63,
     "dense_upper_gflops": 61.1026,
     "packed_upper_gflops": 35.985,
     "upper_flops_reduction_pct": 41.11,
-    "speedup_vs_dense": 1.046
+    "speedup_vs_dense": 1.064
   },
   {
     "router_type": "topk_mlp",
@@ -47,13 +47,13 @@
     "target_tau": 0.4,
     "upper_seq_len": 205,
     "empirical_keep_rate": 0.4004,
-    "token_adjacency_rate": 0.4537,
-    "ms_per_doc": 29.407,
+    "token_adjacency_rate": 0.4314,
+    "ms_per_doc": 29.339,
     "peak_vram_mb": 1433.35,
     "dense_upper_gflops": 61.1026,
     "packed_upper_gflops": 23.6916,
     "upper_flops_reduction_pct": 61.23,
-    "speedup_vs_dense": 0.97
+    "speedup_vs_dense": 1.089
   },
   {
     "router_type": "topk_mlp",
@@ -62,7 +62,7 @@
     "upper_seq_len": 1024,
     "empirical_keep_rate": 1.0,
     "token_adjacency_rate": 1.0,
-    "ms_per_doc": 39.07,
+    "ms_per_doc": 39.986,
     "peak_vram_mb": 1472.12,
     "dense_upper_gflops": 128.6477,
     "packed_upper_gflops": 128.6477,
@@ -75,13 +75,13 @@
     "target_tau": 0.8,
     "upper_seq_len": 820,
     "empirical_keep_rate": 0.8008,
-    "token_adjacency_rate": 0.7912,
-    "ms_per_doc": 36.023,
+    "token_adjacency_rate": 0.8193,
+    "ms_per_doc": 38.877,
     "peak_vram_mb": 1466.46,
     "dense_upper_gflops": 128.6477,
     "packed_upper_gflops": 100.9631,
     "upper_flops_reduction_pct": 21.52,
-    "speedup_vs_dense": 1.085
+    "speedup_vs_dense": 1.029
   },
   {
     "router_type": "topk_mlp",
@@ -89,13 +89,13 @@
     "target_tau": 0.6,
     "upper_seq_len": 615,
     "empirical_keep_rate": 0.6006,
-    "token_adjacency_rate": 0.6287,
-    "ms_per_doc": 32.582,
+    "token_adjacency_rate": 0.6156,
+    "ms_per_doc": 34.087,
     "peak_vram_mb": 1459.67,
     "dense_upper_gflops": 128.6477,
     "packed_upper_gflops": 74.1731,
     "upper_flops_reduction_pct": 42.34,
-    "speedup_vs_dense": 1.199
+    "speedup_vs_dense": 1.173
   },
   {
     "router_type": "topk_mlp",
@@ -103,13 +103,13 @@
     "target_tau": 0.4,
     "upper_seq_len": 410,
     "empirical_keep_rate": 0.4004,
-    "token_adjacency_rate": 0.4634,
-    "ms_per_doc": 32.718,
+    "token_adjacency_rate": 0.4463,
+    "ms_per_doc": 33.804,
     "peak_vram_mb": 1453.62,
     "dense_upper_gflops": 128.6477,
     "packed_upper_gflops": 48.4159,
     "upper_flops_reduction_pct": 62.37,
-    "speedup_vs_dense": 1.194
+    "speedup_vs_dense": 1.183
   },
   {
     "router_type": "topk_mlp",
@@ -118,7 +118,7 @@
     "upper_seq_len": 2048,
     "empirical_keep_rate": 1.0,
     "token_adjacency_rate": 1.0,
-    "ms_per_doc": 92.676,
+    "ms_per_doc": 96.491,
     "peak_vram_mb": 1560.97,
     "dense_upper_gflops": 283.0652,
     "packed_upper_gflops": 283.0652,
@@ -131,13 +131,13 @@
     "target_tau": 0.8,
     "upper_seq_len": 1639,
     "empirical_keep_rate": 0.8003,
-    "token_adjacency_rate": 0.8083,
-    "ms_per_doc": 81.239,
+    "token_adjacency_rate": 0.8138,
+    "ms_per_doc": 84.355,
     "peak_vram_mb": 1540.11,
     "dense_upper_gflops": 283.0652,
     "packed_upper_gflops": 218.2978,
     "upper_flops_reduction_pct": 22.88,
-    "speedup_vs_dense": 1.141
+    "speedup_vs_dense": 1.144
   },
   {
     "router_type": "topk_mlp",
@@ -145,13 +145,13 @@
     "target_tau": 0.6,
     "upper_seq_len": 1229,
     "empirical_keep_rate": 0.6001,
-    "token_adjacency_rate": 0.6401,
-    "ms_per_doc": 71.678,
+    "token_adjacency_rate": 0.62,
+    "ms_per_doc": 74.701,
     "peak_vram_mb": 1517.22,
     "dense_upper_gflops": 283.0652,
     "packed_upper_gflops": 157.4983,
     "upper_flops_reduction_pct": 44.36,
-    "speedup_vs_dense": 1.293
+    "speedup_vs_dense": 1.292
   },
   {
     "router_type": "topk_mlp",
@@ -159,13 +159,13 @@
     "target_tau": 0.4,
     "upper_seq_len": 820,
     "empirical_keep_rate": 0.4004,
-    "token_adjacency_rate": 0.4512,
-    "ms_per_doc": 63.094,
+    "token_adjacency_rate": 0.4573,
+    "ms_per_doc": 65.976,
     "peak_vram_mb": 1506.02,
     "dense_upper_gflops": 283.0652,
     "packed_upper_gflops": 100.9631,
     "upper_flops_reduction_pct": 64.33,
-    "speedup_vs_dense": 1.469
+    "speedup_vs_dense": 1.463
   },
   {
     "router_type": "topk_mlp",
@@ -174,7 +174,7 @@
     "upper_seq_len": 4096,
     "empirical_keep_rate": 1.0,
     "token_adjacency_rate": 1.0,
-    "ms_per_doc": 258.207,
+    "ms_per_doc": 268.825,
     "peak_vram_mb": 1851.67,
     "dense_upper_gflops": 669.2096,
     "packed_upper_gflops": 669.2096,
@@ -187,8 +187,8 @@
     "target_tau": 0.8,
     "upper_seq_len": 3277,
     "empirical_keep_rate": 0.8,
-    "token_adjacency_rate": 0.8123,
-    "ms_per_doc": 227.31,
+    "token_adjacency_rate": 0.8086,
+    "ms_per_doc": 236.723,
     "peak_vram_mb": 1766.18,
     "dense_upper_gflops": 669.2096,
     "packed_upper_gflops": 502.421,
@@ -201,13 +201,13 @@
     "target_tau": 0.6,
     "upper_seq_len": 2458,
     "empirical_keep_rate": 0.6001,
-    "token_adjacency_rate": 0.6321,
-    "ms_per_doc": 192.073,
+    "token_adjacency_rate": 0.619,
+    "ms_per_doc": 200.46,
     "peak_vram_mb": 1699.92,
     "dense_upper_gflops": 669.2096,
     "packed_upper_gflops": 352.1171,
     "upper_flops_reduction_pct": 47.38,
-    "speedup_vs_dense": 1.344
+    "speedup_vs_dense": 1.341
   },
   {
     "router_type": "topk_mlp",
@@ -215,12 +215,12 @@
     "target_tau": 0.4,
     "upper_seq_len": 1639,
     "empirical_keep_rate": 0.4001,
-    "token_adjacency_rate": 0.4161,
-    "ms_per_doc": 166.438,
+    "token_adjacency_rate": 0.4322,
+    "ms_per_doc": 174.008,
     "peak_vram_mb": 1659.71,
     "dense_upper_gflops": 669.2096,
     "packed_upper_gflops": 218.2978,
     "upper_flops_reduction_pct": 67.38,
-    "speedup_vs_dense": 1.551
+    "speedup_vs_dense": 1.545
   }
 ]

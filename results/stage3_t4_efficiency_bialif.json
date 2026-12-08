@@ -6,7 +6,7 @@
     "upper_seq_len": 512,
     "empirical_keep_rate": 1.0,
     "token_adjacency_rate": 1.0,
-    "ms_per_doc": 41.166,
+    "ms_per_doc": 42.981,
     "peak_vram_mb": 1439.94,
     "dense_upper_gflops": 61.1026,
     "packed_upper_gflops": 61.1026,
@@ -19,13 +19,13 @@
     "target_tau": 0.8,
     "upper_seq_len": 410,
     "empirical_keep_rate": 0.8008,
-    "token_adjacency_rate": 0.802,
-    "ms_per_doc": 40.504,
+    "token_adjacency_rate": 0.7848,
+    "ms_per_doc": 43.011,
     "peak_vram_mb": 1439.47,
     "dense_upper_gflops": 61.1026,
     "packed_upper_gflops": 48.4159,
     "upper_flops_reduction_pct": 20.76,
-    "speedup_vs_dense": 1.016
+    "speedup_vs_dense": 0.999
   },
   {
     "router_type": "bi_alif",
@@ -33,13 +33,13 @@
     "target_tau": 0.6,
     "upper_seq_len": 308,
     "empirical_keep_rate": 0.6016,
-    "token_adjacency_rate": 0.6547,
-    "ms_per_doc": 40.862,
+    "token_adjacency_rate": 0.645,
+    "ms_per_doc": 39.201,
     "peak_vram_mb": 1435.25,
     "dense_upper_gflops": 61.1026,
     "packed_upper_gflops": 35.985,
     "upper_flops_reduction_pct": 41.11,
-    "speedup_vs_dense": 1.007
+    "speedup_vs_dense": 1.096
   },
   {
     "router_type": "bi_alif",
@@ -47,13 +47,13 @@
     "target_tau": 0.4,
     "upper_seq_len": 205,
     "empirical_keep_rate": 0.4004,
-    "token_adjacency_rate": 0.4314,
-    "ms_per_doc": 41.117,
+    "token_adjacency_rate": 0.522,
+    "ms_per_doc": 39.179,
     "peak_vram_mb": 1432.97,
     "dense_upper_gflops": 61.1026,
     "packed_upper_gflops": 23.6916,
     "upper_flops_reduction_pct": 61.23,
-    "speedup_vs_dense": 1.001
+    "speedup_vs_dense": 1.097
   },
   {
     "router_type": "bi_alif",
@@ -62,7 +62,7 @@
     "upper_seq_len": 1024,
     "empirical_keep_rate": 1.0,
     "token_adjacency_rate": 1.0,
-    "ms_per_doc": 44.374,
+    "ms_per_doc": 44.324,
     "peak_vram_mb": 1470.43,
     "dense_upper_gflops": 128.6477,
     "packed_upper_gflops": 128.6477,
@@ -75,13 +75,13 @@
     "target_tau": 0.8,
     "upper_seq_len": 820,
     "empirical_keep_rate": 0.8008,
-    "token_adjacency_rate": 0.7927,
-    "ms_per_doc": 38.574,
+    "token_adjacency_rate": 0.8095,
+    "ms_per_doc": 41.081,
     "peak_vram_mb": 1466.08,
     "dense_upper_gflops": 128.6477,
     "packed_upper_gflops": 100.9631,
     "upper_flops_reduction_pct": 21.52,
-    "speedup_vs_dense": 1.15
+    "speedup_vs_dense": 1.079
   },
   {
     "router_type": "bi_alif",
@@ -89,13 +89,13 @@
     "target_tau": 0.6,
     "upper_seq_len": 615,
     "empirical_keep_rate": 0.6006,
-    "token_adjacency_rate": 0.5967,
-    "ms_per_doc": 34.968,
+    "token_adjacency_rate": 0.6163,
+    "ms_per_doc": 40.093,
     "peak_vram_mb": 1459.3,
     "dense_upper_gflops": 128.6477,
     "packed_upper_gflops": 74.1731,
     "upper_flops_reduction_pct": 42.34,
-    "speedup_vs_dense": 1.269
+    "speedup_vs_dense": 1.106
   },
   {
     "router_type": "bi_alif",
@@ -103,13 +103,13 @@
     "target_tau": 0.4,
     "upper_seq_len": 410,
     "empirical_keep_rate": 0.4004,
-    "token_adjacency_rate": 0.4474,
-    "ms_per_doc": 35.909,
+    "token_adjacency_rate": 0.4463,
+    "ms_per_doc": 40.62,
     "peak_vram_mb": 1453.24,
     "dense_upper_gflops": 128.6477,
     "packed_upper_gflops": 48.4159,
     "upper_flops_reduction_pct": 62.37,
-    "speedup_vs_dense": 1.236
+    "speedup_vs_dense": 1.091
   },
   {
     "router_type": "bi_alif",
@@ -118,7 +118,7 @@
     "upper_seq_len": 2048,
     "empirical_keep_rate": 1.0,
     "token_adjacency_rate": 1.0,
-    "ms_per_doc": 92.686,
+    "ms_per_doc": 94.913,
     "peak_vram_mb": 1560.59,
     "dense_upper_gflops": 283.0652,
     "packed_upper_gflops": 283.0652,
@@ -131,13 +131,13 @@
     "target_tau": 0.8,
     "upper_seq_len": 1639,
     "empirical_keep_rate": 0.8003,
-    "token_adjacency_rate": 0.8034,
-    "ms_per_doc": 81.515,
+    "token_adjacency_rate": 0.8065,
+    "ms_per_doc": 83.618,
     "peak_vram_mb": 1539.73,
     "dense_upper_gflops": 283.0652,
     "packed_upper_gflops": 218.2978,
     "upper_flops_reduction_pct": 22.88,
-    "speedup_vs_dense": 1.137
+    "speedup_vs_dense": 1.135
   },
   {
     "router_type": "bi_alif",
@@ -145,13 +145,13 @@
     "target_tau": 0.6,
     "upper_seq_len": 1229,
     "empirical_keep_rate": 0.6001,
-    "token_adjacency_rate": 0.5904,
-    "ms_per_doc": 72.245,
+    "token_adjacency_rate": 0.6273,
+    "ms_per_doc": 73.857,
     "peak_vram_mb": 1516.19,
     "dense_upper_gflops": 283.0652,
     "packed_upper_gflops": 157.4983,
     "upper_flops_reduction_pct": 44.36,
-    "speedup_vs_dense": 1.283
+    "speedup_vs_dense": 1.285
   },
   {
     "router_type": "bi_alif",
@@ -159,13 +159,13 @@
     "target_tau": 0.4,
     "upper_seq_len": 820,
     "empirical_keep_rate": 0.4004,
-    "token_adjacency_rate": 0.4037,
-    "ms_per_doc": 63.852,
+    "token_adjacency_rate": 0.4415,
+    "ms_per_doc": 65.248,
     "peak_vram_mb": 1505.64,
     "dense_upper_gflops": 283.0652,
     "packed_upper_gflops": 100.9631,
     "upper_flops_reduction_pct": 64.33,
-    "speedup_vs_dense": 1.452
+    "speedup_vs_dense": 1.455
   },
   {
     "router_type": "bi_alif",
@@ -174,7 +174,7 @@
     "upper_seq_len": 4096,
     "empirical_keep_rate": 1.0,
     "token_adjacency_rate": 1.0,
-    "ms_per_doc": 254.571,
+    "ms_per_doc": 262.63,
     "peak_vram_mb": 1850.17,
     "dense_upper_gflops": 669.2096,
     "packed_upper_gflops": 669.2096,
@@ -187,13 +187,13 @@
     "target_tau": 0.8,
     "upper_seq_len": 3277,
     "empirical_keep_rate": 0.8,
-    "token_adjacency_rate": 0.7982,
-    "ms_per_doc": 224.177,
-    "peak_vram_mb": 1767.09,
+    "token_adjacency_rate": 0.8065,
+    "ms_per_doc": 231.865,
+    "peak_vram_mb": 1763.92,
     "dense_upper_gflops": 669.2096,
     "packed_upper_gflops": 502.421,
     "upper_flops_reduction_pct": 24.92,
-    "speedup_vs_dense": 1.136
+    "speedup_vs_dense": 1.133
   },
   {
     "router_type": "bi_alif",
@@ -201,13 +201,13 @@
     "target_tau": 0.6,
     "upper_seq_len": 2458,
     "empirical_keep_rate": 0.6001,
-    "token_adjacency_rate": 0.5922,
-    "ms_per_doc": 190.757,
-    "peak_vram_mb": 1699.66,
+    "token_adjacency_rate": 0.6158,
+    "ms_per_doc": 197.324,
+    "peak_vram_mb": 1698.27,
     "dense_upper_gflops": 669.2096,
     "packed_upper_gflops": 352.1171,
     "upper_flops_reduction_pct": 47.38,
-    "speedup_vs_dense": 1.335
+    "speedup_vs_dense": 1.331
   },
   {
     "router_type": "bi_alif",
@@ -215,12 +215,12 @@
     "target_tau": 0.4,
     "upper_seq_len": 1639,
     "empirical_keep_rate": 0.4001,
-    "token_adjacency_rate": 0.4035,
-    "ms_per_doc": 165.041,
-    "peak_vram_mb": 1661.05,
+    "token_adjacency_rate": 0.4231,
+    "ms_per_doc": 170.753,
+    "peak_vram_mb": 1659.33,
     "dense_upper_gflops": 669.2096,
     "packed_upper_gflops": 218.2978,
     "upper_flops_reduction_pct": 67.38,
-    "speedup_vs_dense": 1.542
+    "speedup_vs_dense": 1.538
   }
 ]
