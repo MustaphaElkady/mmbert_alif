@@ -1,0 +1,14 @@
+\begin{table}[t]
+\centering
+\caption{Stage 3 mid-network token router ablation at Layer 11 on TyDi QA Arabic ($L=2048$, $\tau=0.60$, 2 epochs, parameter-matched within 0.23\%).}
+\label{tab:stage3_ablation}
+\begin{tabular}{lccccc}
+\toprule
+\textbf{Router Variant} & \textbf{F1} & \textbf{Tuned F1} & \textbf{Keep Rate} & \textbf{Adjacency} & \textbf{Peak VRAM} \\
+\midrule
+Top-$k$ MLP Control ($\tau=0.6$) & 46.74\% & 50.22\% & 64.6\% & 0.676 & 4844 MB \\
+Bi-ALIF Router ($\tau=0.6$, $\gamma$ learned) & 62.39\% & 66.58\% & 64.6\% & 0.678 & 3695 MB \\
+Bi-LIF Router ($\tau=0.6$, $\gamma=0$ frozen) & 74.09\% & 74.49\% & 64.6\% & 0.749 & 3695 MB \\
+\bottomrule
+\end{tabular}
+\end{table}

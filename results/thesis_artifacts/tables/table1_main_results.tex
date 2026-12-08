@@ -1,0 +1,18 @@
+\begin{table}[t]
+\centering
+\caption{Main empirical results on Arabic Nested NER (Wojood 1.1) and Long-Context Extractive QA (TyDi QA Arabic, $L=2048$) on Kaggle NVIDIA T4 x2 (FP16, SDPA).}
+\label{tab:main_results}
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Model Variant} & \textbf{Wojood Nested F1} & \textbf{TyDi QA F1} & \textbf{TyDi Tuned F1} & \textbf{Upper FLOPs} \\
+\midrule
+Dense \texttt{mmBERT-base} (Stage 1) & 91.63\% (PBER 3.83\%) & 76.01\% & 81.70\% & $1.00\times$ \\
+Dense + Dual-GRU Control (Stage 2) & 91.43\% & -- & -- & $1.00\times$ \\
+Dense + Multi-ALIF Head (Stage 2) & \textbf{91.64\%} & -- & -- & $1.00\times$ \\
+\midrule
+Top-$k$ MLP Router Control ($\tau=0.6$) & -- & 46.74\% & 50.22\% & $0.56\times$ \\
+Bi-ALIF Router ($\tau=0.6$, Adaptive) & -- & 62.39\% & 66.58\% & $0.56\times$ \\
+Bi-LIF Router ($\tau=0.6$, $\gamma=0$) & -- & \textbf{74.09\%} & \textbf{74.49\%} & $0.56\times$ \\
+\bottomrule
+\end{tabular}
+\end{table}

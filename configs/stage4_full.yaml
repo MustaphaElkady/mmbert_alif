@@ -1,0 +1,54 @@
+# Stage 4: Full Integration, Multi-Seed Evaluation, Arabic Robustness & Thesis Artifacts
+stage4:
+  seeds: [42, 102, 202, 302, 402]
+  variants:
+    dense_linear:
+      router_type: none
+      head_type: linear
+      description: "Dense mmBERT-base baseline with standard linear task head"
+    topk_mlp_router:
+      router_type: topk_mlp
+      head_type: linear
+      description: "Parameter-matched continuous Top-k MLP router + linear head (Control A)"
+    dense_dual_gru:
+      router_type: none
+      head_type: dual_gru
+      description: "Dense mmBERT-base + parameter-matched Dual-GRU boundary head (Control B)"
+    lif_static_full:
+      router_type: bi_lif
+      head_type: multi_lif
+      description: "Static-threshold Bi-LIF router + Multi-LIF head (gamma=0 frozen ablation)"
+    alif_full:
+      router_type: bi_alif
+      head_type: multi_alif
+      description: "Proposed end-to-end Bi-ALIF router + Multi-Timescale ALIF boundary head"
+    hybrid_bilif_alif:
+      router_type: bi_lif
+      head_type: multi_alif
+      description: "Data-driven hybrid: Bi-LIF span-preserving router + Multi-ALIF boundary head"
+
+  router:
+    split_layer: 11
+    router_hidden_dim: 128
+    target_tau: 0.6
+    lambda_rate: 0.5
+    routing_mode: packed
+    upper_local_mask_mode: distance_based
+    parallel_chunks: true
+    chunk_size: 64
+
+  head:
+    snn_hidden_dim: 128
+    surrogate: atan
+    surrogate_alpha: 2.0
+    use_focal_bce: true
+    focal_gamma: 2.0
+    chunk_size: 256
+    parallel_chunks: true
+
+  evaluation:
+    bootstrap_iterations: 10000
+    confidence_level: 0.95
+    ece_bins: 15
+    arabic_noise_levels: [0.0, 0.05, 0.10, 0.20]
+    default_hf_backup_repo: "mustaphaelkady/mmbert-alif-checkpoints-public"

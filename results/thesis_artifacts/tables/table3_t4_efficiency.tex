@@ -1,0 +1,19 @@
+\begin{table}[t]
+\centering
+\caption{Real wall-clock inference latency, upper-layer FLOPs reduction, and peak VRAM on NVIDIA Tesla T4 (FP16, SDPA) for packed mid-network routing at Layer 11.}
+\label{tab:t4_efficiency}
+\begin{tabular}{ccccccc}
+\toprule
+\textbf{$L$} & \textbf{$\tau$} & \textbf{FLOPs Saved} & \textbf{Bi-ALIF ms/doc} & \textbf{Speedup} & \textbf{Top-$k$ MLP ms/doc} & \textbf{Peak VRAM} \\
+\midrule
+2048 & 1.0 & 0.00\% & 94.91 ms & 1.000$\times$ & 96.49 ms & 1561 MB \\
+2048 & 0.8 & 22.88\% & 83.62 ms & 1.135$\times$ & 84.36 ms & 1540 MB \\
+2048 & 0.6 & 44.36\% & 73.86 ms & 1.285$\times$ & 74.70 ms & 1516 MB \\
+2048 & 0.4 & 64.33\% & 65.25 ms & 1.455$\times$ & 65.98 ms & 1506 MB \\
+4096 & 1.0 & 0.00\% & 262.63 ms & 1.000$\times$ & 268.82 ms & 1850 MB \\
+4096 & 0.8 & 24.92\% & 231.87 ms & 1.133$\times$ & 236.72 ms & 1764 MB \\
+4096 & 0.6 & 47.38\% & 197.32 ms & 1.331$\times$ & 200.46 ms & 1698 MB \\
+4096 & 0.4 & 67.38\% & 170.75 ms & 1.538$\times$ & 174.01 ms & 1659 MB \\
+\bottomrule
+\end{tabular}
+\end{table}
