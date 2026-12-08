@@ -5,16 +5,16 @@
     "head_type": "linear",
     "target_tau": 0.6,
     "global_step": 8,
-    "train_loss": 7.63002,
-    "epoch_time_sec": 5.77,
-    "peak_vram_mb": 3422.42,
+    "train_loss": 7.630126,
+    "epoch_time_sec": 6.6,
+    "peak_vram_mb": 3423.2,
     "best_metric_name": "f1",
     "best_metric_value": 0.25,
     "empirical_keep_rate": 0.6008,
-    "token_adjacency_rate": 0.6228,
+    "token_adjacency_rate": 0.624,
     "mean_rate_loss": 2.3e-05,
     "router_firing_rate": 0.3182,
-    "eval_loss": 7.546773,
+    "eval_loss": 7.542447,
     "exact_match": 0.25,
     "f1": 0.25,
     "has_ans_em": 0.0,
@@ -29,6 +29,6 @@
     "best_no_ans_threshold": 0.1,
     "tuned_f1": 0.5,
     "tuned_no_ans_f1": 0.666667,
-    "ece": 0.006806
+    "ece": 0.006695
   }
 ]
