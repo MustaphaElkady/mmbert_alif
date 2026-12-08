@@ -1,0 +1,36 @@
+{
+  "backbone": {
+    "model_class": "ModernBertModel",
+    "model_type": "modernbert",
+    "embedding_module_name": "embeddings.tok_embeddings",
+    "encoder_layers_name": "layers",
+    "final_norm_name": "final_norm",
+    "rotary_emb_modules": [
+      "rotary_emb"
+    ],
+    "global_rope_theta": null,
+    "local_rope_theta": null,
+    "local_attention_window": 128,
+    "global_attn_every_n_layers": 3,
+    "num_layers": 22,
+    "hidden_size": 768,
+    "vocab_size": 256000,
+    "attn_implementation": "sdpa",
+    "total_params": 306939648,
+    "embedding_params": 196608000,
+    "trainable_params": 110330880,
+    "frozen_params": 196608768,
+    "estimated_adamw_vram_saved_gb": 2.197,
+    "top_level_children": [
+      "embeddings",
+      "layers",
+      "final_norm",
+      "rotary_emb"
+    ]
+  },
+  "router": {
+    "router_type": "bi_lif",
+    "split_layer": 11
+  },
+  "head_type": "linear"
+}
