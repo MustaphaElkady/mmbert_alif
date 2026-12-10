@@ -146,7 +146,12 @@ def profile_routed_encoder(
             )
             latencies_ms.append((time.perf_counter() - t0) * 1000.0)
 
-    ms_per_doc = (sum(latencies_ms) / len(latencies_ms)) / batch_size
+    import numpy as np
+
+    per_doc_ms = np.asarray(latencies_ms, dtype=np.float64) / float(batch_size)
+    ms_per_doc = float(np.mean(per_doc_ms))
+    median_ms_per_doc = float(np.median(per_doc_ms))
+    p95_ms_per_doc = float(np.percentile(per_doc_ms, 95))
     peak_vram_mb = (
         torch.cuda.max_memory_allocated(device) / (1024**2) if device.type == "cuda" else 0.0
     )
@@ -166,6 +171,8 @@ def profile_routed_encoder(
 
     router_out = last_out.router_outputs if last_out is not None else None
     emp_keep = float(router_out["empirical_keep_rate"].item()) if router_out is not None else 1.0
+    ctx_keep = float(router_out["context_keep_rate"].item()) if (router_out is not None and "context_keep_rate" in router_out) else emp_keep
+    prot_rate = float(router_out["protected_token_rate"].item()) if (router_out is not None and "protected_token_rate" in router_out) else 0.0
     adj_rate = float(router_out["adjacency_rate"].item()) if router_out is not None else 1.0
 
     return {
@@ -174,18 +181,22 @@ def profile_routed_encoder(
         "target_tau": target_tau,
         "upper_seq_len": kept_len,
         "empirical_keep_rate": round(emp_keep, 4),
+        "context_keep_rate": round(ctx_keep, 4),
+        "protected_token_rate": round(prot_rate, 4),
         "token_adjacency_rate": round(adj_rate, 4),
         "ms_per_doc": round(ms_per_doc, 3),
+        "median_ms_per_doc": round(median_ms_per_doc, 3),
+        "p95_ms_per_doc": round(p95_ms_per_doc, 3),
         "peak_vram_mb": round(peak_vram_mb, 2),
         **flops_info,
     }
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Profile Stage 3 Routed mmBERT efficiency on T4.")
+    parser = argparse.ArgumentParser(description="Profile Stage 3 Routed mmBERT vs True Dense mmBERT.")
     parser.add_argument("--model_name_or_path", type=str, default="jhu-clsp/mmbert-base")
     parser.add_argument("--attn_implementation", type=str, choices=list(ALLOWED_T4_ATTN_IMPLS), default="sdpa")
-    parser.add_argument("--router_type", type=str, choices=["none", "bi_alif", "bi_lif", "topk_mlp"], default="bi_alif")
+    parser.add_argument("--router_type", type=str, choices=["none", "bi_alif", "bi_lif", "topk_mlp", "bi_gru"], default="bi_alif")
     parser.add_argument("--split_layer", type=int, default=11)
     parser.add_argument("--seq_lengths", type=int, nargs="+", default=[512, 1024, 2048, 4096])
     parser.add_argument("--taus", type=float, nargs="+", default=[0.4, 0.6, 0.8, 1.0])
@@ -217,6 +228,15 @@ def main() -> None:
         split_layer = args.split_layer
         router_dim = 128
 
+    # True unrouted Dense mmBERT reference (zero router, zero residual bypass) on the exact same device
+    dense_ref = RoutedMmBertEncoder(
+        backbone=backbone,
+        router_type="none",
+        split_layer=split_layer,
+        router_hidden_dim=router_dim,
+        target_tau=1.0,
+    ).to(device)
+
     routed = RoutedMmBertEncoder(
         backbone=backbone,
         router_type=args.router_type,
@@ -227,7 +247,24 @@ def main() -> None:
 
     all_results: List[Dict[str, Any]] = []
     for seq_len in args.seq_lengths:
-        dense_ms = None
+        dense_res = profile_routed_encoder(
+            routed_encoder=dense_ref,
+            seq_len=seq_len,
+            target_tau=1.0,
+            device=device,
+            use_fp16=use_fp16,
+            warmup_iters=args.warmup_iters,
+            measure_iters=args.measure_iters,
+        )
+        true_dense_ms = dense_res["median_ms_per_doc"]
+        dense_res["true_dense_median_ms"] = true_dense_ms
+        dense_res["speedup_vs_dense"] = 1.0
+        all_results.append(dense_res)
+        logger.info("L=%d | TRUE DENSE -> %s", seq_len, dense_res)
+
+        if args.router_type == "none":
+            continue
+
         for tau in sorted(args.taus, reverse=True):
             res = profile_routed_encoder(
                 routed_encoder=routed,
@@ -238,9 +275,8 @@ def main() -> None:
                 warmup_iters=args.warmup_iters,
                 measure_iters=args.measure_iters,
             )
-            if tau >= 0.999:
-                dense_ms = res["ms_per_doc"]
-            res["speedup_vs_dense"] = round(dense_ms / max(res["ms_per_doc"], 1e-6), 3) if dense_ms else 1.0
+            res["true_dense_median_ms"] = true_dense_ms
+            res["speedup_vs_dense"] = round(true_dense_ms / max(res["median_ms_per_doc"], 1e-6), 3)
             all_results.append(res)
             logger.info("L=%d | tau=%.1f -> %s", seq_len, tau, res)
 

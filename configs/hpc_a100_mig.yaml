@@ -1,0 +1,11 @@
+# Hardware Configuration for Egypt MoHESR National HPC (NVIDIA A100 MIG 1g.20gb)
+hardware:
+  name: "hpc_a100_1g_20gb"
+  fp16: true
+  bf16: false  # Kept false for full cross-hardware reproducibility with T4 guardrails
+  attn_implementation: "sdpa"
+  freeze_embeddings: true
+  gradient_checkpointing: true
+  num_workers: 4
+  keep_last_n_checkpoints: 2
+  seed: 42

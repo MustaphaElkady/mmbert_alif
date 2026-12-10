@@ -156,3 +156,111 @@ class TopKMLPRouter(nn.Module):
             "router_firing_rate": sel["empirical_keep_rate"],
             "router_dead_neuron_pct": torch.tensor(0.0, device=scores.device),
         }
+
+
+def find_matched_bigru_router_hidden_dim(target_params: int, hidden_size: int) -> int:
+    """Find `gru_hidden_dim` for a 1-layer Bi-GRU router matching `target_params` within +/-2%."""
+    best_h = 8
+    best_diff = float("inf")
+    for h in range(4, 513):
+        # LayerNorm(D) + BiGRU(D, h) + LayerNorm(2h) + Linear(2h, 1)
+        gru_p = 2 * (3 * h * hidden_size + 3 * h * h + 6 * h)
+        total = (2 * hidden_size) + gru_p + (4 * h) + (2 * h + 1)
+        diff = abs(total - target_params)
+        if diff < best_diff:
+            best_diff = diff
+            best_h = h
+        if total > target_params * 1.2:
+            break
+    return best_h
+
+
+class BiGRURouter(nn.Module):
+    """Parameter-matched continuous recurrent Bi-GRU token router control.
+
+    Isolates whether mid-network routing gains come from spiking dynamics (Bi-ALIF / Bi-LIF)
+    or purely from continuous bidirectional recurrence over the sequence.
+    """
+
+    def __init__(
+        self,
+        hidden_size: int,
+        gru_hidden_dim: Optional[int] = None,
+        ref_router_hidden_dim: int = 128,
+        target_tau: float = 0.6,
+        lambda_rate: float = 0.5,
+    ) -> None:
+        super().__init__()
+        self.hidden_size = hidden_size
+        self.target_tau = float(target_tau)
+        self.lambda_rate = float(lambda_rate)
+
+        if gru_hidden_dim is None:
+            ref = BiALIFTokenRouter(
+                hidden_size=hidden_size,
+                router_hidden_dim=ref_router_hidden_dim,
+                static_threshold=False,
+                use_jit=False,
+            )
+            gru_hidden_dim = find_matched_bigru_router_hidden_dim(_count_trainable_params(ref), hidden_size)
+
+        self.gru_hidden_dim = int(gru_hidden_dim)
+        self.input_norm = nn.LayerNorm(hidden_size)
+        self.gru = nn.GRU(
+            input_size=hidden_size,
+            hidden_size=self.gru_hidden_dim,
+            num_layers=1,
+            batch_first=True,
+            bidirectional=True,
+        )
+        self.score_norm = nn.LayerNorm(2 * self.gru_hidden_dim)
+        self.score_proj = nn.Linear(2 * self.gru_hidden_dim, 1)
+        self.register_buffer("rate_loss_scale", torch.tensor(1.0, dtype=torch.float32), persistent=False)
+
+    def set_rate_loss_scale(self, scale: float) -> None:
+        self.rate_loss_scale.fill_(float(scale))
+
+    def forward(
+        self,
+        hidden_states: torch.Tensor,
+        attention_mask: Optional[torch.Tensor] = None,
+        protected_mask: Optional[torch.Tensor] = None,
+        target_tau: Optional[float] = None,
+        routing_mode: str = "packed",
+    ) -> Dict[str, Any]:
+        tau = float(self.target_tau if target_tau is None else target_tau)
+        x = self.input_norm(hidden_states.float())
+        with torch.amp.autocast(device_type=x.device.type, enabled=False):
+            h, _ = self.gru(x)
+            scores = self.score_proj(self.score_norm(h)).squeeze(-1)
+
+        sel = select_and_pack_tokens(
+            scores=scores,
+            attention_mask=attention_mask,
+            protected_mask=protected_mask,
+            target_tau=tau,
+            routing_mode=routing_mode,
+        )
+
+        valid_mask = (
+            attention_mask.bool()
+            if attention_mask is not None
+            else torch.ones_like(scores, dtype=torch.bool)
+        )
+        budget_mask = (
+            (valid_mask & ~protected_mask.bool()).float()
+            if protected_mask is not None
+            else valid_mask.float()
+        )
+        soft_keep_rate = (sel["probs"] * budget_mask).sum() / budget_mask.sum().clamp_min(1.0)
+        eff_lambda = self.lambda_rate * float(self.rate_loss_scale.item())
+        rate_loss = eff_lambda * (soft_keep_rate - tau).pow(2)
+
+        return {
+            **sel,
+            "scores": scores,
+            "soft_keep_rate": soft_keep_rate,
+            "rate_loss": rate_loss,
+            "router_firing_rate": sel["empirical_keep_rate"],
+            "router_dead_neuron_pct": torch.tensor(0.0, device=scores.device),
+        }

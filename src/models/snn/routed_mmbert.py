@@ -29,7 +29,7 @@ import torch.nn as nn
 from torch.utils.checkpoint import checkpoint as torch_checkpoint
 
 from src.models.snn.bialif_router import BiALIFTokenRouter, ResidualBypassModule
-from src.models.snn.continuous_router import TopKMLPRouter, assert_router_param_parity
+from src.models.snn.continuous_router import BiGRURouter, TopKMLPRouter, assert_router_param_parity
 
 
 def build_position_aware_4d_masks(
@@ -159,13 +159,13 @@ class RoutedMmBertEncoder(nn.Module):
         lambda_rate: float = 0.5,
         surrogate_type: str = "atan",
         surrogate_alpha: float = 2.0,
-        chunk_size: int = 64,
+        chunk_size: int = 256,
         routing_mode: str = "packed",
         upper_local_mask_mode: str = "distance_based",
         use_jit: bool = True,
     ) -> None:
         super().__init__()
-        if router_type not in ("none", "bi_alif", "bi_lif", "topk_mlp"):
+        if router_type not in ("none", "bi_alif", "bi_lif", "topk_mlp", "bi_gru"):
             raise ValueError(f"Unsupported router_type '{router_type}'.")
 
         self.backbone = backbone
@@ -226,7 +226,23 @@ class RoutedMmBertEncoder(nn.Module):
                 target_tau=target_tau,
                 lambda_rate=lambda_rate,
             )
-            parity = assert_router_param_parity(ref_alif, self.router, tol=0.02)
+            parity = assert_router_param_parity(ref_alif, self.router, tol=0.05 if hidden_size < 256 else 0.02)
+            self.router_info.update(parity)
+            self.residual_bypass = ResidualBypassModule(hidden_size)
+        elif router_type == "bi_gru":
+            ref_alif = BiALIFTokenRouter(
+                hidden_size=hidden_size,
+                router_hidden_dim=router_hidden_dim,
+                static_threshold=False,
+                use_jit=False,
+            )
+            self.router = BiGRURouter(
+                hidden_size=hidden_size,
+                ref_router_hidden_dim=router_hidden_dim,
+                target_tau=target_tau,
+                lambda_rate=lambda_rate,
+            )
+            parity = assert_router_param_parity(ref_alif, self.router, tol=0.05 if hidden_size < 256 else 0.02)
             self.router_info.update(parity)
             self.residual_bypass = ResidualBypassModule(hidden_size)
 

@@ -33,6 +33,7 @@ class QAExample:
     answer_texts: List[str]
     answer_starts: List[int]
     is_impossible: bool
+    yes_no_answer: str = "NONE"  # "NONE", "YES", or "NO" (for TyDi QA Primary Task integrity)
 
 
 def utf8_byte_to_char_offset(text: str, byte_offset: int) -> int:
@@ -57,6 +58,23 @@ def parse_tydiqa_record(row: Dict[str, Any], fallback_id: str = "tydiqa_ar_0") -
 
     starts_byte = annotations.get("minimal_answers_start_byte", []) or []
     ends_byte = annotations.get("minimal_answers_end_byte", []) or []
+    raw_yes_no = annotations.get("yes_no_answer", []) or []
+
+    yes_no_answer = "NONE"
+    for yn in raw_yes_no:
+        if isinstance(yn, str):
+            val = yn.strip().upper()
+            if val in {"YES", "NO"}:
+                yes_no_answer = val
+                break
+        elif isinstance(yn, int):
+            # HF TyDi QA ClassLabel convention: -1=NONE, 0=NO, 1=YES
+            if yn == 1:
+                yes_no_answer = "YES"
+                break
+            elif yn == 0:
+                yes_no_answer = "NO"
+                break
 
     answer_texts: List[str] = []
     answer_starts: List[int] = []
@@ -71,13 +89,16 @@ def parse_tydiqa_record(row: Dict[str, Any], fallback_id: str = "tydiqa_ar_0") -
                 answer_texts.append(span_text)
                 answer_starts.append(sc)
 
+    is_impossible = (len(answer_texts) == 0) and (yes_no_answer == "NONE")
+
     return QAExample(
         example_id=ex_id,
         question=question,
         context=context,
         answer_texts=answer_texts,
         answer_starts=answer_starts,
-        is_impossible=(len(answer_texts) == 0),
+        is_impossible=is_impossible,
+        yes_no_answer=yes_no_answer,
     )
 
 
@@ -87,37 +108,49 @@ def load_tydiqa_arabic(
     config_name: str = "primary_task",
     language: str = "arabic",
     keep_unanswerable: bool = True,
+    exclude_yes_no: bool = True,
     max_samples: Optional[int] = None,
 ) -> List[QAExample]:
-    """Load and filter TyDi QA `primary_task` for Arabic long-context documents."""
+    """Load and filter TyDi QA `primary_task` for Arabic long-context documents.
+
+    By default (`exclude_yes_no=True`), explicitly excludes YES/NO-only questions so
+    they are never misclassified as unanswerable (`NoAns`), defining a clean
+    Span-Only + Null extractive subtask.
+    """
     from datasets import load_dataset
 
     logger.info(
-        "Loading TyDi QA '%s' (%s, split=%s, language=%s)...",
+        "Loading TyDi QA '%s' (%s, split=%s, language=%s, exclude_yes_no=%s)...",
         dataset_name,
         config_name,
         split,
         language,
+        exclude_yes_no,
     )
     ds = load_dataset(dataset_name, config_name, split=split)
     ds_ar = ds.filter(lambda row: str(row.get("language", "")).lower() == language.lower())
 
     examples: List[QAExample] = []
+    excluded_yes_no = 0
     limit = min(len(ds_ar), max_samples) if max_samples is not None else len(ds_ar)
 
     for idx in range(limit):
         ex = parse_tydiqa_record(ds_ar[idx], fallback_id=f"tydiqa_ar_{split}_{idx}")
+        if exclude_yes_no and ex.yes_no_answer != "NONE":
+            excluded_yes_no += 1
+            continue
         if ex.is_impossible and not keep_unanswerable:
             continue
         examples.append(ex)
 
     n_no_ans = sum(1 for e in examples if e.is_impossible)
     logger.info(
-        "Loaded TyDi QA Arabic (%s): %d total (%d HasAns, %d NoAns)",
+        "Loaded TyDi QA Arabic Span-Only (%s): %d total (%d HasAns, %d NoAns, %d YES/NO excluded)",
         split,
         len(examples),
         len(examples) - n_no_ans,
         n_no_ans,
+        excluded_yes_no,
     )
     return examples
 

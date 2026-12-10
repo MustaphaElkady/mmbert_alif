@@ -60,11 +60,11 @@ def test_rope_position_ids_preserved_and_sliding_window_distance_mask() -> None:
     # 1. Output sequence length [B, N, D] matches input exactly after Residual Bypass scatter-merge
     assert out.last_hidden_state.shape == (bsz, seq_len, 64)
 
-    # 2. Upper layers processed ONLY packed M = ceil(0.5 * 64) = 32 tokens
-    assert routed.last_upper_seq_len == 32
+    # 2. Upper layers processed ONLY packed M = 10 protected + ceil(0.5 * 54) = 37 tokens
+    assert routed.last_upper_seq_len == 37
     packed_pos = routed.last_upper_position_ids
     assert packed_pos is not None
-    assert packed_pos.shape == (bsz, 32)
+    assert packed_pos.shape == (bsz, 37)
 
     # 3. Packed position_ids equal exact original indices sorted ascending (preserving RoPE relative distances)
     sel_idx = out.router_outputs["selected_indices"]
@@ -199,8 +199,9 @@ def test_long_context_2048_packing_and_flops_reduction() -> None:
         warmup_iters=1,
         measure_iters=1,
     )
-    assert res["upper_seq_len"] == 1024
-    assert res["empirical_keep_rate"] == pytest.approx(0.5, abs=0.01)
+    # 32 protected question tokens + ceil(0.5 * 2016) = 1040 tokens (context_keep_rate == 0.50)
+    assert res["upper_seq_len"] == 1040
+    assert res["context_keep_rate"] == pytest.approx(0.5, abs=0.01)
 
     # Analytical FLOPs check at full mmbert-base dimensions (L = 2048 -> M = 1024)
     flops_2048 = estimate_upper_layer_flops_reduction(seq_len=2048, kept_len=1024)

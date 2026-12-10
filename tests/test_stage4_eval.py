@@ -135,3 +135,52 @@ def test_thesis_plots_and_latex_generation(tmp_path: Path) -> None:
     for p in out["plots"] + out["tables"]:
         fpath = Path(p)
         assert fpath.exists() and fpath.stat().st_size > 100
+
+
+def test_review_fixes_tydiqa_yesno_context_budget_bigru_and_carryover() -> None:
+    from src.data.qa_loader import parse_tydiqa_record
+    from src.models.mmbert_baseline import TinyModernBertBackbone
+    from src.models.snn.bialif_router import BiALIFTokenRouter, select_and_pack_tokens
+    from src.models.snn.continuous_router import BiGRURouter, assert_router_param_parity
+    from src.models.snn.routed_mmbert import RoutedMmBertEncoder
+
+    # 1. TyDi QA YES/NO must NOT be misclassified as is_impossible=True
+    yn_row = {
+        "id": "yn_1",
+        "document_plaintext": "تقع القاهرة في مصر.",
+        "question_text": "هل تقع القاهرة في مصر؟",
+        "annotations": {
+            "minimal_answers_start_byte": [-1],
+            "minimal_answers_end_byte": [-1],
+            "yes_no_answer": ["YES"],
+        },
+    }
+    ex_yn = parse_tydiqa_record(yn_row)
+    assert ex_yn.yes_no_answer == "YES"
+    assert ex_yn.is_impossible is False
+
+    # 2. Context-aware budget excludes padding & protected tokens and logs 3 separate rates
+    scores = torch.randn(2, 40)
+    attn = torch.ones(2, 40, dtype=torch.long)
+    attn[:, 30:] = 0  # 10 padding tokens
+    prot = torch.zeros(2, 40, dtype=torch.long)
+    prot[:, :10] = 1  # 10 protected tokens -> 20 valid unprotected context tokens
+    sel = select_and_pack_tokens(scores, attn, prot, target_tau=0.5, routing_mode="packed")
+    assert "context_keep_rate" in sel and "protected_token_rate" in sel and "total_valid_keep_rate" in sel
+    # 50% of 20 unprotected tokens = 10 -> context_keep_rate == 0.50 exactly!
+    assert abs(float(sel["context_keep_rate"].item()) - 0.50) < 1e-4
+
+    # 3. BiALIFTokenRouter defaults to sequential detached carry-over (parallel_chunks=False)
+    ref_alif = BiALIFTokenRouter(hidden_size=128, router_hidden_dim=32, use_jit=False)
+    assert ref_alif.bi_alif.fwd_alif.parallel_chunks is False
+
+    # 4. BiGRURouter parameter parity (+/-2%) and RoutedMmBertEncoder(router_type='bi_gru')
+    bigru = BiGRURouter(hidden_size=768, ref_router_hidden_dim=128)
+    ref_alif_768 = BiALIFTokenRouter(hidden_size=768, router_hidden_dim=128, use_jit=False)
+    parity = assert_router_param_parity(ref_alif_768, bigru, tol=0.02)
+    assert parity["within_tolerance"] is True
+
+    bb = TinyModernBertBackbone(vocab_size=512, hidden_size=128, num_hidden_layers=4)
+    enc = RoutedMmBertEncoder(bb, router_type="bi_gru", split_layer=2, router_hidden_dim=32, target_tau=0.6)
+    out = enc(input_ids=torch.randint(4, 200, (2, 24)), attention_mask=torch.ones(2, 24, dtype=torch.long))
+    assert out.last_hidden_state.shape == (2, 24, 128)

@@ -174,7 +174,7 @@ class _LinearQAHeadAdapter(nn.Module):
 def parse_stage3_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Stage 3 Trainer: Bi-ALIF Token Router (Kaggle T4 x2)")
     parser.add_argument("--task", type=str, choices=["tydiqa_ar", "arabicaqa", "wojood_ner"], default=None)
-    parser.add_argument("--router_type", type=str, choices=["none", "bi_alif", "bi_lif", "topk_mlp"], default="bi_alif")
+    parser.add_argument("--router_type", type=str, choices=["none", "bi_alif", "bi_lif", "topk_mlp", "bi_gru"], default="bi_alif")
     parser.add_argument("--head_type", type=str, choices=["linear", "multi_alif"], default="linear")
     parser.add_argument("--config", type=str, default=None)
     parser.add_argument("--router_config", type=str, default="configs/stage3_router.yaml")

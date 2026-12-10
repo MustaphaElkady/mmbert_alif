@@ -106,6 +106,7 @@ def select_and_pack_tokens(
         if protected_mask is not None
         else torch.zeros((bsz, seq_len), dtype=torch.bool, device=device)
     )
+    unprot_valid = valid_mask & (~prot_mask)
 
     probs = torch.sigmoid(scores.float())  # [B, N] in (0, 1)
 
@@ -114,13 +115,25 @@ def select_and_pack_tokens(
     rank_scores = rank_scores.masked_fill(prot_mask, 1e4)
     rank_scores = rank_scores.masked_fill(~valid_mask, -1e4)
 
+    def _keep_rate_stats(kf: torch.Tensor) -> Dict[str, torch.Tensor]:
+        total_valid = valid_mask.float().sum().clamp_min(1.0)
+        unprot_total = unprot_valid.float().sum().clamp_min(1.0)
+        ctx_kr = (kf * unprot_valid.float()).sum() / unprot_total
+        prot_r = prot_mask.float().sum() / total_valid
+        tot_kr = (kf * valid_mask.float()).sum() / total_valid
+        return {
+            "empirical_keep_rate": tot_kr,
+            "total_valid_keep_rate": tot_kr,
+            "context_keep_rate": ctx_kr,
+            "protected_token_rate": prot_r,
+        }
+
     if routing_mode == "soft_mask":
         hard_mask = ((scores.float() >= 0.0) | prot_mask) & valid_mask
         hard_f = hard_mask.float()
         soft_ste = hard_f.detach() + (probs - probs.detach())
         soft_ste = torch.where(prot_mask, torch.ones_like(soft_ste), soft_ste)
         soft_ste = soft_ste * valid_mask.float()
-        keep_rate = (hard_f * valid_mask.float()).sum() / valid_mask.float().sum().clamp_min(1.0)
         adj = compute_token_adjacency_rate(hard_f, valid_mask)
         return {
             "keep_mask": hard_f,
@@ -128,8 +141,8 @@ def select_and_pack_tokens(
             "selected_indices": None,
             "selected_ste_weights": None,
             "soft_ste_mask": soft_ste,
-            "empirical_keep_rate": keep_rate,
             "adjacency_rate": adj,
+            **_keep_rate_stats(hard_f),
         }
 
     if routing_mode == "dynamic" and bsz == 1:
@@ -140,9 +153,13 @@ def select_and_pack_tokens(
         idx = torch.nonzero(dyn_keep[0], as_tuple=False).squeeze(-1).unsqueeze(0)  # [1, M]
         keep_f = dyn_keep.float()
     else:
-        # Fixed-budget batch packing: M = max(max_protected, ceil(tau * N))
-        max_prot = int(prot_mask.sum(dim=1).max().item())
-        budget_m = max(1, max_prot, int(math.ceil(float(target_tau) * seq_len)))
+        # Context-aware fixed-budget batch packing:
+        # M = max_b( n_protected_b + ceil(tau * n_valid_unprotected_b) )
+        # Ensures padding and protected tokens never inflate the unprotected context budget.
+        n_prot_b = prot_mask.sum(dim=1)
+        n_unprot_b = unprot_valid.sum(dim=1)
+        per_sample_budget = n_prot_b + torch.ceil(float(target_tau) * n_unprot_b.float()).long()
+        budget_m = max(1, int(per_sample_budget.max().item()))
         budget_m = min(seq_len, budget_m)
 
         topk_idx = torch.topk(rank_scores, k=budget_m, dim=1, largest=True, sorted=False).indices
@@ -163,7 +180,6 @@ def select_and_pack_tokens(
     soft_ste = torch.where(prot_mask, torch.ones_like(soft_ste), soft_ste)
     soft_ste = soft_ste * valid_mask.float()
 
-    keep_rate = (keep_f * valid_mask.float()).sum() / valid_mask.float().sum().clamp_min(1.0)
     adj = compute_token_adjacency_rate(keep_f, valid_mask)
 
     return {
@@ -172,8 +188,8 @@ def select_and_pack_tokens(
         "selected_indices": idx,
         "selected_ste_weights": sel_ste,
         "soft_ste_mask": soft_ste,
-        "empirical_keep_rate": keep_rate,
         "adjacency_rate": adj,
+        **_keep_rate_stats(keep_f),
     }
 
 
@@ -191,8 +207,8 @@ class BiALIFTokenRouter(nn.Module):
         static_threshold: bool = False,
         surrogate_type: str = "atan",
         surrogate_alpha: float = 2.0,
-        chunk_size: int = 64,
-        parallel_chunks: bool = True,
+        chunk_size: int = 256,
+        parallel_chunks: bool = False,
         target_tau: float = 0.6,
         lambda_rate: float = 0.5,
         use_jit: bool = True,

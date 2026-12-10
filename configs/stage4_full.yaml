@@ -34,8 +34,8 @@ stage4:
     lambda_rate: 0.5
     routing_mode: packed
     upper_local_mask_mode: distance_based
-    parallel_chunks: true
-    chunk_size: 64
+    parallel_chunks: false
+    chunk_size: 256
 
   head:
     snn_hidden_dim: 128
@@ -44,7 +44,7 @@ stage4:
     use_focal_bce: true
     focal_gamma: 2.0
     chunk_size: 256
-    parallel_chunks: true
+    parallel_chunks: false
 
   evaluation:
     bootstrap_iterations: 10000
