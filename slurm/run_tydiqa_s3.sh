@@ -25,9 +25,11 @@ export TRANSFORMERS_CACHE="/tmp/hf_cache_${USER}/hub"
 export HF_DATASETS_CACHE="/tmp/hf_cache_${USER}/datasets"
 export PIP_CACHE_DIR="/tmp/pip_cache_${USER}"
 mkdir -p "${HF_HUB_CACHE}" "${HF_DATASETS_CACHE}"
-PYDEPS="/tmp/pydeps_449v3_${USER}"
-if [ ! -d "${PYDEPS}/datasets" ]; then
-    python3 -m pip install --no-cache-dir --target "${PYDEPS}" --no-deps "transformers==4.49.0" "tokenizers==0.21.1" "huggingface-hub==0.29.3" "datasets==3.3.2"
+PYDEPS="/tmp/pydeps_449v4_${USER}"
+if [ ! -f "${PYDEPS}/.ready" ]; then
+    python3 -m pip install --no-cache-dir --target "${PYDEPS}" "datasets==3.3.2" "huggingface-hub==0.29.3" "tokenizers==0.21.1"
+    python3 -m pip install --no-cache-dir --target "${PYDEPS}" --no-deps "transformers==4.49.0"
+    touch "${PYDEPS}/.ready"
 fi
 export PYTHONPATH="${PYDEPS}:${PYTHONPATH:-}"
 
