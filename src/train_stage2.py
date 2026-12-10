@@ -119,6 +119,7 @@ def parse_stage2_args() -> argparse.Namespace:
     parser.add_argument("--seed", type=int, default=None)
     parser.add_argument("--output_dir", type=str, default=None)
     parser.add_argument("--resume_from", type=str, default=None)
+    parser.add_argument("--save_checkpoints", type=str2bool, default=True)
     parser.add_argument("--dry_run", action="store_true")
     parser.add_argument("--tiny_dummy_model", action="store_true")
     return parser.parse_args()
@@ -650,19 +651,20 @@ def run_stage2_training(args: argparse.Namespace) -> Dict[str, Any]:
                 with open(history_path, "w", encoding="utf-8") as f:
                     json.dump(history, f, indent=2, ensure_ascii=False)
 
-                save_checkpoint(
-                    output_dir=output_dir,
-                    epoch=epoch,
-                    global_step=global_step,
-                    model=model,
-                    optimizer=optimizer,
-                    scheduler=scheduler,
-                    scaler=scaler,
-                    best_metric=best_metric,
-                    metrics=epoch_record,
-                    is_best=is_best,
-                    keep_last_n=keep_last_n,
-                )
+                if getattr(args, "save_checkpoints", True):
+                    save_checkpoint(
+                        output_dir=output_dir,
+                        epoch=epoch,
+                        global_step=global_step,
+                        model=model,
+                        optimizer=optimizer,
+                        scheduler=scheduler,
+                        scaler=scaler,
+                        best_metric=best_metric,
+                        metrics=epoch_record,
+                        is_best=is_best,
+                        keep_last_n=keep_last_n,
+                    )
 
                 logger.info(
                     "Stage 2 (%s) Epoch %d Done (%.1fs, VRAM=%.1f MB) | loss=%.4f | %s=%.4f | ece=%.4f",

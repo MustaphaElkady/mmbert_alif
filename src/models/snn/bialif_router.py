@@ -207,8 +207,9 @@ class BiALIFTokenRouter(nn.Module):
         static_threshold: bool = False,
         surrogate_type: str = "atan",
         surrogate_alpha: float = 2.0,
-        chunk_size: int = 256,
-        parallel_chunks: bool = False,
+        chunk_size: int = 64,
+        parallel_chunks: bool = True,
+        chunk_overlap: int = 16,
         target_tau: float = 0.6,
         lambda_rate: float = 0.5,
         use_jit: bool = True,
@@ -232,6 +233,7 @@ class BiALIFTokenRouter(nn.Module):
             surrogate_alpha=surrogate_alpha,
             chunk_size=chunk_size,
             parallel_chunks=parallel_chunks,
+            chunk_overlap=chunk_overlap,
             use_jit=use_jit,
         )
 

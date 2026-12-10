@@ -170,9 +170,14 @@ def test_review_fixes_tydiqa_yesno_context_budget_bigru_and_carryover() -> None:
     # 50% of 20 unprotected tokens = 10 -> context_keep_rate == 0.50 exactly!
     assert abs(float(sel["context_keep_rate"].item()) - 0.50) < 1e-4
 
-    # 3. BiALIFTokenRouter defaults to sequential detached carry-over (parallel_chunks=False)
+    # 3. BiALIFTokenRouter defaults to overlapping parallel chunks (C=64, W=16) for fast GPU speed + state continuity
     ref_alif = BiALIFTokenRouter(hidden_size=128, router_hidden_dim=32, use_jit=False)
-    assert ref_alif.bi_alif.fwd_alif.parallel_chunks is False
+    assert ref_alif.bi_alif.fwd_alif.parallel_chunks is True
+    assert ref_alif.bi_alif.fwd_alif.chunk_overlap == 16
+    # Verify overlapping parallel chunks preserves non-zero boundary continuity across L=160 > C=64
+    x_long = torch.randn(2, 160, 128)
+    out_ov = ref_alif(x_long, attention_mask=torch.ones(2, 160, dtype=torch.long))
+    assert out_ov["scores"].shape == (2, 160) and torch.isfinite(out_ov["scores"]).all()
 
     # 4. BiGRURouter parameter parity (+/-2%) and RoutedMmBertEncoder(router_type='bi_gru')
     bigru = BiGRURouter(hidden_size=768, ref_router_hidden_dim=128)

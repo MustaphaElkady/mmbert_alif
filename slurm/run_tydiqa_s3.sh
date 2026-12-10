@@ -24,7 +24,7 @@ export HF_HUB_CACHE="/tmp/hf_cache_${USER}/hub"
 export TRANSFORMERS_CACHE="/tmp/hf_cache_${USER}/hub"
 export HF_DATASETS_CACHE="/tmp/hf_cache_${USER}/datasets"
 export PIP_CACHE_DIR="/tmp/pip_cache_${USER}"
-rm -rf "${HF_DATASETS_CACHE}"
+rm -rf "${HF_DATASETS_CACHE}" "/tmp/mmbert_out_${USER}"
 mkdir -p "${HF_HUB_CACHE}" "${HF_DATASETS_CACHE}"
 PYDEPS="/tmp/pydeps_449v4_${USER}"
 if [ ! -f "${PYDEPS}/.ready" ]; then
@@ -37,7 +37,7 @@ export PYTHONPATH="${PYDEPS}:${PYTHONPATH:-}"
 ROUTER=${1:-bi_alif}   # Usage: sbatch slurm/run_tydiqa_s3.sh {none|topk_mlp|bi_gru|bi_lif|bi_alif}
 SEED=${2:-42}
 
-echo "=== Running Clean Stage 3 (Span-Only TyDi QA Arabic, Detached Carry-Over) | router=${ROUTER} | seed=${SEED} ==="
+echo "=== Running Clean Stage 3 (Span-Only TyDi QA Arabic, Overlapping Parallel Chunks C=64 W=16) | router=${ROUTER} | seed=${SEED} ==="
 python3 -c "import transformers, torch; print('torch:', torch.__version__, '| transformers:', transformers.__version__, '| cuda:', torch.cuda.is_available())"
 
 # 1. True Dense vs Routed Efficiency Profile on A100 MIG (Median & P95 ms/doc)
@@ -47,10 +47,9 @@ python3 src/metrics/efficiency_profiler.py \
     --taus 0.4 0.6 0.8 1.0 \
     --output_json "results/hpc_efficiency_${ROUTER}.json"
 
-# 2. Clean 3-Epoch Training (checkpoints on /tmp, small JSONs synced to results/)
-TMP_OUT="/tmp/mmbert_out_${USER}/hpc_tydiqa_${ROUTER}_tau0p6_seed${SEED}"
+# 2. Clean 3-Epoch Training (writes tiny JSON metrics directly to results/, skips 6GB .pt writes)
 RES_OUT="results/hpc_tydiqa_${ROUTER}_tau0p6_seed${SEED}"
-mkdir -p "${TMP_OUT}" "${RES_OUT}"
+mkdir -p "${RES_OUT}"
 
 python3 src/train_stage3.py \
     --task tydiqa_ar \
@@ -64,8 +63,7 @@ python3 src/train_stage3.py \
     --epochs 3 \
     --seed "${SEED}" \
     --save_steps 0 \
-    --output_dir "${TMP_OUT}"
+    --save_checkpoints False \
+    --output_dir "${RES_OUT}"
 
-cp -f "${TMP_OUT}"/*.json "${RES_OUT}/" 2>/dev/null || true
-rm -rf "${TMP_OUT}"/*.pt
 echo "=== Completed Stage 3 Clean Run (router=${ROUTER}, seed=${SEED}) -> ${RES_OUT} ==="

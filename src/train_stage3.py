@@ -200,6 +200,7 @@ def parse_stage3_args() -> argparse.Namespace:
     parser.add_argument("--output_dir", type=str, default=None)
     parser.add_argument("--resume_from", type=str, default=None)
     parser.add_argument("--save_steps", type=int, default=250, help="Save mid-epoch checkpoint every N optimizer steps (0 to disable).")
+    parser.add_argument("--save_checkpoints", type=str2bool, default=True, help="Save heavy .pt checkpoints (set False on tight-quota HPC to save JSON metrics only).")
     parser.add_argument("--hf_backup_repo", type=str, default=None, help="Optional private HF repo ID for live auto-upload/auto-restore (uses HF_TOKEN env var).")
     parser.add_argument("--dry_run", action="store_true")
     parser.add_argument("--tiny_dummy_model", action="store_true")
@@ -723,10 +724,11 @@ def run_stage3_training(args: argparse.Namespace) -> Dict[str, Any]:
                 with open(history_path, "w", encoding="utf-8") as f:
                     json.dump(history, f, indent=2, ensure_ascii=False)
 
-                save_checkpoint(
-                    output_dir, epoch, global_step, model, optimizer, scheduler, scaler,
-                    best_metric, epoch_record, is_best, keep_last_n=keep_last_n,
-                )
+                if getattr(args, "save_checkpoints", True):
+                    save_checkpoint(
+                        output_dir, epoch, global_step, model, optimizer, scheduler, scaler,
+                        best_metric, epoch_record, is_best, keep_last_n=keep_last_n,
+                    )
                 _hf_auto_upload(
                     [
                         output_dir / "latest_checkpoint.pt",

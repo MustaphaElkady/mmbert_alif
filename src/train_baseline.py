@@ -540,6 +540,7 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Use TinyModernBertBackbone + SimpleArabicTokenizer (offline smoke testing).",
     )
+    parser.add_argument("--save_checkpoints", type=str2bool, default=True)
     return parser.parse_args()
 
 
@@ -945,19 +946,20 @@ def run_training(args: argparse.Namespace) -> Dict[str, Any]:
                 with open(history_path, "w", encoding="utf-8") as f:
                     json.dump(history, f, indent=2, ensure_ascii=False)
 
-                save_checkpoint(
-                    output_dir=output_dir,
-                    epoch=epoch,
-                    global_step=global_step,
-                    model=model,
-                    optimizer=optimizer,
-                    scheduler=scheduler,
-                    scaler=scaler,
-                    best_metric=best_metric,
-                    metrics=epoch_record,
-                    is_best=is_best,
-                    keep_last_n=keep_last_n,
-                )
+                if getattr(args, "save_checkpoints", True):
+                    save_checkpoint(
+                        output_dir=output_dir,
+                        epoch=epoch,
+                        global_step=global_step,
+                        model=model,
+                        optimizer=optimizer,
+                        scheduler=scheduler,
+                        scaler=scaler,
+                        best_metric=best_metric,
+                        metrics=epoch_record,
+                        is_best=is_best,
+                        keep_last_n=keep_last_n,
+                    )
 
                 logger.info(
                     "Epoch %d Done (%.1fs, peak VRAM=%.1f MB) | train_loss=%.4f | %s=%.4f | ece=%.4f",
