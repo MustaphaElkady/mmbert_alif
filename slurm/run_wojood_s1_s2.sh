@@ -13,6 +13,13 @@ mkdir -p logs results
 cd ~/mmbert_alif
 module load pytorch/2.3-cuda12.1
 
+# Load HF_TOKEN safely from ~/.hf_env if present (chmod 600 ~/.hf_env)
+if [ -f "${HOME}/.hf_env" ]; then
+    # shellcheck disable=SC1090
+    source "${HOME}/.hf_env"
+fi
+HF_BACKUP_REPO="${HF_BACKUP_REPO:-mustaphaelkady/mmbert-alif-checkpoints-public}"
+
 # Disable torch.compile/Triton (prevents ModernBert triton_key mismatch on HPC pytorch module)
 export TORCH_COMPILE_DISABLE=1
 
@@ -46,6 +53,7 @@ python3 src/train_baseline.py \
     --seed "${SEED}" \
     --epochs 10 \
     --save_checkpoints False \
+    --hf_backup_repo "${HF_BACKUP_REPO}" \
     --output_dir "${RES_LIN}"
 
 # 2. Stage 2 Controls & Proposed Multi-ALIF (identical seed, splits, epochs, param-matched)
@@ -57,11 +65,12 @@ for HEAD in dual_gru multi_lif multi_alif; do
         --task wojood_ner \
         --head_type "${HEAD}" \
         --config configs/wojood_ner.yaml \
-        --alif_config configs/stage2_alif.yaml \
+        --snn_config configs/stage2_alif.yaml \
         --hardware_config configs/hpc_a100_mig.yaml \
         --seed "${SEED}" \
         --epochs 10 \
         --save_checkpoints False \
+        --hf_backup_repo "${HF_BACKUP_REPO}" \
         --output_dir "${RES_OUT}"
 done
 

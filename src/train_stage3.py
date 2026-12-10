@@ -75,6 +75,7 @@ from src.train_baseline import (
     setup_distributed,
     str2bool,
 )
+from src.utils.hf_checkpoint import upload_compact_checkpoint_to_hf
 
 logger = logging.getLogger("stage3_train")
 
@@ -218,7 +219,11 @@ def _hf_auto_upload(local_files: List[Path], repo_id: Optional[str], run_subdir:
         from huggingface_hub import HfApi
 
         api = HfApi(token=token)
-        api.create_repo(repo_id=repo_id, repo_type="model", private=True, exist_ok=True)
+        is_private = "public" not in repo_id.lower()
+        try:
+            api.create_repo(repo_id=repo_id, repo_type="model", private=is_private, exist_ok=True)
+        except Exception:
+            pass
         for fpath in local_files:
             if fpath.exists():
                 api.upload_file(
@@ -729,16 +734,31 @@ def run_stage3_training(args: argparse.Namespace) -> Dict[str, Any]:
                         output_dir, epoch, global_step, model, optimizer, scheduler, scaler,
                         best_metric, epoch_record, is_best, keep_last_n=keep_last_n,
                     )
-                _hf_auto_upload(
-                    [
-                        output_dir / "latest_checkpoint.pt",
-                        output_dir / "best_checkpoint.pt",
-                        output_dir / f"metrics_epoch_{epoch}.json",
-                        history_path,
-                    ],
-                    hf_backup_repo,
-                    run_subdir,
-                )
+                    _hf_auto_upload(
+                        [
+                            output_dir / "latest_checkpoint.pt",
+                            output_dir / "best_checkpoint.pt",
+                            output_dir / f"metrics_epoch_{epoch}.json",
+                            history_path,
+                        ],
+                        hf_backup_repo,
+                        run_subdir,
+                    )
+                elif hf_backup_repo:
+                    # Zero-disk-footprint mode: save compact FP16 trainable-only weights (~220 MB)
+                    # to node-local /tmp, upload to HF Hub, and immediately delete local .pt!
+                    upload_compact_checkpoint_to_hf(
+                        model,
+                        repo_id=hf_backup_repo,
+                        stage_prefix="stage3",
+                        run_subdir=run_subdir,
+                        epoch=epoch,
+                        global_step=global_step,
+                        best_metric=best_metric,
+                        metrics=epoch_record,
+                        is_best=is_best,
+                        extra_files=[output_dir / f"metrics_epoch_{epoch}.json", history_path],
+                    )
                 logger.info(
                     "Stage 3 (%s, tau=%.2f) Epoch %d Done (%.1fs, VRAM=%.1f MB) | %s=%.4f | keep=%.3f | adj=%.3f",
                     router_type, target_tau, epoch, elapsed_sec, peak_vram_mb,

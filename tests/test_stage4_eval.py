@@ -189,3 +189,88 @@ def test_review_fixes_tydiqa_yesno_context_budget_bigru_and_carryover() -> None:
     enc = RoutedMmBertEncoder(bb, router_type="bi_gru", split_layer=2, router_hidden_dim=32, target_tau=0.6)
     out = enc(input_ids=torch.randint(4, 200, (2, 24)), attention_mask=torch.ones(2, 24, dtype=torch.long))
     assert out.last_hidden_state.shape == (2, 24, 128)
+
+
+def test_zero_disk_compact_hf_checkpoint(tmp_path: Path):
+    """Verify compact trainable-only FP16 checkpointing skips frozen embeddings, reloads cleanly,
+    and deletes all temporary .pt files immediately after HF upload."""
+    from src.models.mmbert_baseline import TinyModernBertBackbone, freeze_embedding_table
+    from src.models.snn.routed_mmbert import RoutedMmBertEncoder
+    from src.utils.hf_checkpoint import (
+        extract_compact_trainable_state,
+        load_compact_trainable_state,
+        upload_compact_checkpoint_to_hf,
+    )
+
+    torch.manual_seed(0)
+    bb1 = TinyModernBertBackbone(vocab_size=512, hidden_size=64, num_hidden_layers=4)
+    freeze_embedding_table(bb1)
+    model1 = RoutedMmBertEncoder(bb1, router_type="bi_alif", split_layer=2, router_hidden_dim=16, target_tau=0.6)
+    model1.eval()
+
+    payload = extract_compact_trainable_state(model1, epoch=2, global_step=100, best_metric=0.77, metrics={"f1": 0.77})
+    sd = payload["model_state_dict"]
+    assert payload["num_skipped_frozen_params"] > 0
+    assert not any("tok_embeddings" in k for k in sd)
+    # 2D weights saved in FP16, 1D/0D params preserved in FP32
+    assert any(t.dtype == torch.float16 for t in sd.values() if t.ndim >= 2 and t.is_floating_point())
+    assert all(t.dtype == torch.float32 for k, t in sd.items() if t.ndim <= 1 and t.is_floating_point())
+
+    # Reload onto a second model sharing the same frozen embeddings
+    bb2 = TinyModernBertBackbone(vocab_size=512, hidden_size=64, num_hidden_layers=4)
+    bb2.embeddings.load_state_dict(bb1.embeddings.state_dict())
+    freeze_embedding_table(bb2)
+    model2 = RoutedMmBertEncoder(bb2, router_type="bi_alif", split_layer=2, router_hidden_dim=16, target_tau=0.6)
+    model2.eval()
+
+    missing, unexpected, meta = load_compact_trainable_state(model2, payload, strict_trainable=True)
+    assert len(unexpected) == 0
+    assert meta["epoch"] == 2
+    assert all(not dict(model2.named_parameters())[k].requires_grad for k in missing)
+
+    x_ids = torch.randint(4, 200, (1, 16))
+    attn = torch.ones(1, 16, dtype=torch.long)
+    with torch.no_grad():
+        y1 = model1(input_ids=x_ids, attention_mask=attn).last_hidden_state
+        y2 = model2(input_ids=x_ids, attention_mask=attn).last_hidden_state
+    assert torch.allclose(y1, y2, atol=2e-2, rtol=2e-2)
+
+    # Mock HfApi to confirm upload + public visibility + 0 temporary files left behind
+    uploaded: list[tuple[str, str, int]] = []
+    created_repos: list[tuple[str, bool]] = []
+
+    class _FakeHfApi:
+        def create_repo(self, repo_id: str, repo_type: str = "model", private: bool = True, exist_ok: bool = True):
+            created_repos.append((repo_id, private))
+
+        def upload_file(self, path_or_fileobj: str, path_in_repo: str, repo_id: str, repo_type: str = "model", commit_message: str = ""):
+            p = Path(path_or_fileobj)
+            assert p.exists() and p.stat().st_size > 0
+            uploaded.append((repo_id, path_in_repo, p.stat().st_size))
+
+    metric_json = tmp_path / "metrics_epoch_2.json"
+    metric_json.write_text('{"f1": 0.77}', encoding="utf-8")
+    scratch_tmp = tmp_path / "scratch_tmp"
+    scratch_tmp.mkdir()
+
+    ok = upload_compact_checkpoint_to_hf(
+        model1,
+        repo_id="mustaphaelkady/mmbert-alif-checkpoints-public",
+        stage_prefix="stage3",
+        run_subdir="hpc_tydiqa_bi_alif_seed42",
+        epoch=2,
+        global_step=100,
+        best_metric=0.77,
+        metrics={"f1": 0.77},
+        is_best=True,
+        extra_files=[metric_json],
+        tmp_root=str(scratch_tmp),
+        api_override=_FakeHfApi(),
+    )
+    assert ok is True
+    assert created_repos == [("mustaphaelkady/mmbert-alif-checkpoints-public", False)]
+    paths = [p for _, p, _ in uploaded]
+    assert "stage3/hpc_tydiqa_bi_alif_seed42/metrics_epoch_2.json" in paths
+    assert "stage3/hpc_tydiqa_bi_alif_seed42/best_trainable_fp16.pt" in paths
+    # Zero leftover temp directories/files on disk!
+    assert list(scratch_tmp.iterdir()) == []

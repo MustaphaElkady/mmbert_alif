@@ -13,6 +13,13 @@ mkdir -p logs results
 cd ~/mmbert_alif
 module load pytorch/2.3-cuda12.1
 
+# Load HF_TOKEN safely from ~/.hf_env if present (chmod 600 ~/.hf_env)
+if [ -f "${HOME}/.hf_env" ]; then
+    # shellcheck disable=SC1090
+    source "${HOME}/.hf_env"
+fi
+HF_BACKUP_REPO="${HF_BACKUP_REPO:-mustaphaelkady/mmbert-alif-checkpoints-public}"
+
 # Disable torch.compile/Triton (prevents ModernBert triton_key mismatch on HPC pytorch module)
 export TORCH_COMPILE_DISABLE=1
 
@@ -64,6 +71,7 @@ python3 src/train_stage3.py \
     --seed "${SEED}" \
     --save_steps 0 \
     --save_checkpoints False \
+    --hf_backup_repo "${HF_BACKUP_REPO}" \
     --output_dir "${RES_OUT}"
 
 echo "=== Completed Stage 3 Clean Run (router=${ROUTER}, seed=${SEED}) -> ${RES_OUT} ==="

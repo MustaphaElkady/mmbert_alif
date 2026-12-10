@@ -75,6 +75,7 @@ from src.models.mmbert_baseline import (
     inspect_mmbert_architecture,
     load_mmbert_backbone,
 )
+from src.utils.hf_checkpoint import upload_compact_checkpoint_to_hf
 
 logger = logging.getLogger("stage1_train")
 
@@ -541,6 +542,12 @@ def parse_args() -> argparse.Namespace:
         help="Use TinyModernBertBackbone + SimpleArabicTokenizer (offline smoke testing).",
     )
     parser.add_argument("--save_checkpoints", type=str2bool, default=True)
+    parser.add_argument(
+        "--hf_backup_repo",
+        type=str,
+        default=None,
+        help="Optional HF Hub repo ID for zero-disk compact FP16 trainable-weights backup (uses HF_TOKEN).",
+    )
     return parser.parse_args()
 
 
@@ -959,6 +966,21 @@ def run_training(args: argparse.Namespace) -> Dict[str, Any]:
                         metrics=epoch_record,
                         is_best=is_best,
                         keep_last_n=keep_last_n,
+                    )
+
+                hf_backup_repo = getattr(args, "hf_backup_repo", None)
+                if hf_backup_repo:
+                    upload_compact_checkpoint_to_hf(
+                        model,
+                        repo_id=hf_backup_repo,
+                        stage_prefix="stage1",
+                        run_subdir=output_dir.name,
+                        epoch=epoch,
+                        global_step=global_step,
+                        best_metric=best_metric,
+                        metrics=epoch_record,
+                        is_best=is_best,
+                        extra_files=[output_dir / f"metrics_epoch_{epoch}.json", history_path],
                     )
 
                 logger.info(

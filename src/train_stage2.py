@@ -82,6 +82,7 @@ from src.train_baseline import (
     setup_distributed,
     str2bool,
 )
+from src.utils.hf_checkpoint import upload_compact_checkpoint_to_hf
 
 logger = logging.getLogger("stage2_train")
 
@@ -120,6 +121,12 @@ def parse_stage2_args() -> argparse.Namespace:
     parser.add_argument("--output_dir", type=str, default=None)
     parser.add_argument("--resume_from", type=str, default=None)
     parser.add_argument("--save_checkpoints", type=str2bool, default=True)
+    parser.add_argument(
+        "--hf_backup_repo",
+        type=str,
+        default=None,
+        help="Optional HF Hub repo ID for zero-disk compact FP16 trainable-weights backup (uses HF_TOKEN).",
+    )
     parser.add_argument("--dry_run", action="store_true")
     parser.add_argument("--tiny_dummy_model", action="store_true")
     return parser.parse_args()
@@ -664,6 +671,21 @@ def run_stage2_training(args: argparse.Namespace) -> Dict[str, Any]:
                         metrics=epoch_record,
                         is_best=is_best,
                         keep_last_n=keep_last_n,
+                    )
+
+                hf_backup_repo = getattr(args, "hf_backup_repo", None)
+                if hf_backup_repo:
+                    upload_compact_checkpoint_to_hf(
+                        model,
+                        repo_id=hf_backup_repo,
+                        stage_prefix="stage2",
+                        run_subdir=output_dir.name,
+                        epoch=epoch,
+                        global_step=global_step,
+                        best_metric=best_metric,
+                        metrics=epoch_record,
+                        is_best=is_best,
+                        extra_files=[output_dir / f"metrics_epoch_{epoch}.json", history_path],
                     )
 
                 logger.info(
