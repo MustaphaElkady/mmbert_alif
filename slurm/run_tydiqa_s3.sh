@@ -24,6 +24,7 @@ export HF_HUB_CACHE="/tmp/hf_cache_${USER}/hub"
 export TRANSFORMERS_CACHE="/tmp/hf_cache_${USER}/hub"
 export HF_DATASETS_CACHE="/tmp/hf_cache_${USER}/datasets"
 export PIP_CACHE_DIR="/tmp/pip_cache_${USER}"
+rm -rf "${HF_DATASETS_CACHE}"
 mkdir -p "${HF_HUB_CACHE}" "${HF_DATASETS_CACHE}"
 PYDEPS="/tmp/pydeps_449v4_${USER}"
 if [ ! -f "${PYDEPS}/.ready" ]; then

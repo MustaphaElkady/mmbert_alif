@@ -127,21 +127,29 @@ def load_tydiqa_arabic(
         language,
         exclude_yes_no,
     )
-    ds = load_dataset(dataset_name, config_name, split=split)
-    ds_ar = ds.filter(lambda row: str(row.get("language", "")).lower() == language.lower())
+    ds = load_dataset(dataset_name, config_name, split=split, streaming=True)
 
     examples: List[QAExample] = []
     excluded_yes_no = 0
-    limit = min(len(ds_ar), max_samples) if max_samples is not None else len(ds_ar)
+    seen_arabic = 0
 
-    for idx in range(limit):
-        ex = parse_tydiqa_record(ds_ar[idx], fallback_id=f"tydiqa_ar_{split}_{idx}")
+    for row in ds:
+        if str(row.get("language", "")).lower() != language.lower():
+            continue
+        ex = parse_tydiqa_record(row, fallback_id=f"tydiqa_ar_{split}_{seen_arabic}")
+        seen_arabic += 1
         if exclude_yes_no and ex.yes_no_answer != "NONE":
             excluded_yes_no += 1
+            if max_samples is not None and seen_arabic >= max_samples:
+                break
             continue
         if ex.is_impossible and not keep_unanswerable:
+            if max_samples is not None and seen_arabic >= max_samples:
+                break
             continue
         examples.append(ex)
+        if max_samples is not None and seen_arabic >= max_samples:
+            break
 
     n_no_ans = sum(1 for e in examples if e.is_impossible)
     logger.info(
