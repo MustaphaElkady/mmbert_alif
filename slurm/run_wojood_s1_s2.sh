@@ -12,23 +12,39 @@ set -euo pipefail
 mkdir -p logs results
 cd ~/mmbert_alif
 module load pytorch/2.3-cuda12.1
-export PYTHONPATH="$HOME/mmbert_alif/.pydeps:${PYTHONPATH:-}"
+
+# Keep heavy HF caches & transformers==4.49.0 on node-local /tmp (avoids NFS home quota!)
+export HF_HOME="/tmp/hf_cache_${USER}"
+export PIP_CACHE_DIR="/tmp/pip_cache_${USER}"
+PYDEPS="/tmp/pydeps_${USER}"
+if [ ! -d "${PYDEPS}/transformers" ]; then
+    python3 -m pip install --no-cache-dir --target "${PYDEPS}" --no-deps "transformers==4.49.0"
+fi
+export PYTHONPATH="${PYDEPS}:${PYTHONPATH:-}"
 
 SEED=${1:-42}
 echo "=== Running Clean Stages 1 & 2 (Wojood 1.1 Nested NER) | Seed=${SEED} ==="
 
 # 1. Stage 1 Dense Linear Baseline
+TMP_LIN="/tmp/mmbert_out_${USER}/hpc_wojood_linear_seed${SEED}"
+RES_LIN="results/hpc_wojood_linear_seed${SEED}"
+mkdir -p "${TMP_LIN}" "${RES_LIN}"
 python3 src/train_baseline.py \
     --task wojood_ner \
     --config configs/wojood_ner.yaml \
     --hardware_config configs/hpc_a100_mig.yaml \
     --seed "${SEED}" \
     --epochs 10 \
-    --output_dir "results/hpc_wojood_linear_seed${SEED}"
+    --output_dir "${TMP_LIN}"
+cp -f "${TMP_LIN}"/*.json "${RES_LIN}/" 2>/dev/null || true
+rm -rf "${TMP_LIN}"/*.pt
 
 # 2. Stage 2 Controls & Proposed Multi-ALIF (identical seed, splits, epochs, param-matched)
 for HEAD in dual_gru multi_lif multi_alif; do
     echo "--- Training Stage 2 head=${HEAD} | seed=${SEED} ---"
+    TMP_OUT="/tmp/mmbert_out_${USER}/hpc_wojood_${HEAD}_seed${SEED}"
+    RES_OUT="results/hpc_wojood_${HEAD}_seed${SEED}"
+    mkdir -p "${TMP_OUT}" "${RES_OUT}"
     python3 src/train_stage2.py \
         --task wojood_ner \
         --head_type "${HEAD}" \
@@ -37,7 +53,9 @@ for HEAD in dual_gru multi_lif multi_alif; do
         --hardware_config configs/hpc_a100_mig.yaml \
         --seed "${SEED}" \
         --epochs 10 \
-        --output_dir "results/hpc_wojood_${HEAD}_seed${SEED}"
+        --output_dir "${TMP_OUT}"
+    cp -f "${TMP_OUT}"/*.json "${RES_OUT}/" 2>/dev/null || true
+    rm -rf "${TMP_OUT}"/*.pt
 done
 
 echo "=== Completed Wojood 1.1 Clean Comparison (Seed=${SEED}) ==="
