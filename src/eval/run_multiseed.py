@@ -500,6 +500,19 @@ def run_single_variant_seed(
                 global_step += 1
                 opt_steps += 1
 
+                if is_main and (global_step % 50 == 0 or args.dry_run):
+                    rt_msg = ""
+                    if "keep_rate" in outputs:
+                        rt_msg = (
+                            f" | keep={float(outputs['keep_rate'].item()):.3f}"
+                            f" | adj={float(outputs['token_adjacency_rate'].item()):.3f}"
+                        )
+                    logger.info(
+                        "Stage 4 (%s, seed=%d) Epoch %d | Step %d | loss=%.4f | lr=%.2e%s",
+                        variant, seed, epoch, global_step, float(outputs["loss"].item()),
+                        scheduler.get_last_lr()[0], rt_msg,
+                    )
+
                 if is_main and save_steps > 0 and (opt_steps % save_steps == 0):
                     mid_path = output_dir / "latest_checkpoint.pt"
                     torch.save(
