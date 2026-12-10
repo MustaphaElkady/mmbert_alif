@@ -13,6 +13,9 @@ mkdir -p logs results
 cd ~/mmbert_alif
 module load pytorch/2.3-cuda12.1
 
+# Disable torch.compile/Triton (prevents ModernBert triton_key mismatch on HPC pytorch module)
+export TORCH_COMPILE_DISABLE=1
+
 # Keep ALL heavy caches & transformers==4.49.0 on node-local /tmp (avoids NFS home quota!)
 export TMPDIR="/tmp"
 export XDG_CACHE_HOME="/tmp/cache_${USER}"
