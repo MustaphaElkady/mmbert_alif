@@ -16,9 +16,9 @@ module load pytorch/2.3-cuda12.1
 # Keep heavy HF caches & transformers==4.49.0 on node-local /tmp (avoids NFS home quota!)
 export HF_HOME="/tmp/hf_cache_${USER}"
 export PIP_CACHE_DIR="/tmp/pip_cache_${USER}"
-PYDEPS="/tmp/pydeps_${USER}"
-if [ ! -d "${PYDEPS}/transformers" ]; then
-    python3 -m pip install --no-cache-dir --target "${PYDEPS}" --no-deps "transformers==4.49.0"
+PYDEPS="/tmp/pydeps_449_${USER}"
+if [ ! -d "${PYDEPS}/tokenizers" ]; then
+    python3 -m pip install --no-cache-dir --target "${PYDEPS}" --no-deps "transformers==4.49.0" "tokenizers==0.21.1"
 fi
 export PYTHONPATH="${PYDEPS}:${PYTHONPATH:-}"
 
