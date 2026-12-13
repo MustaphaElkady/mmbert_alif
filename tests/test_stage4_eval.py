@@ -274,3 +274,116 @@ def test_zero_disk_compact_hf_checkpoint(tmp_path: Path):
     assert "stage3/hpc_tydiqa_bi_alif_seed42/best_trainable_fp16.pt" in paths
     # Zero leftover temp directories/files on disk!
     assert list(scratch_tmp.iterdir()) == []
+
+
+def test_stage3_dense_warmstart_and_kd_end_to_end(tmp_path: Path):
+    """Verify Dense Teacher warm-start, masked QA logit+NoAns KD, hidden cosine alignment,
+    and end-to-end Stage 3 dry-run training with tau annealing."""
+    import argparse
+    from src.models.mmbert_baseline import TinyModernBertBackbone, freeze_embedding_table
+    from src.models.snn.routed_mmbert import RoutedMmBertEncoder, RoutedMmBertTaskModel
+    from src.train_stage3 import (
+        _LinearQAHeadAdapter,
+        compute_qa_distillation_loss,
+        run_stage3_training,
+    )
+    from src.utils.hf_checkpoint import extract_compact_trainable_state, load_dense_teacher_weights
+
+    torch.manual_seed(7)
+    bb_t = TinyModernBertBackbone(vocab_size=2048, hidden_size=128, num_hidden_layers=4)
+    freeze_embedding_table(bb_t)
+    teacher = RoutedMmBertTaskModel(
+        RoutedMmBertEncoder(bb_t, router_type="none", split_layer=2),
+        _LinearQAHeadAdapter(128, dropout=0.0),
+        task_type="qa",
+    )
+    teacher_ckpt = tmp_path / "dense_teacher_fp16.pt"
+    torch.save(
+        extract_compact_trainable_state(teacher, epoch=2, global_step=50, best_metric=0.7992),
+        str(teacher_ckpt),
+    )
+
+    # 1. Verify load_dense_teacher_weights loads all backbone+head trainable params into routed student
+    bb_s = TinyModernBertBackbone(vocab_size=2048, hidden_size=128, num_hidden_layers=4)
+    freeze_embedding_table(bb_s)
+    student = RoutedMmBertTaskModel(
+        RoutedMmBertEncoder(bb_s, router_type="bi_alif", split_layer=2, router_hidden_dim=32, target_tau=0.6),
+        _LinearQAHeadAdapter(128, dropout=0.0),
+        task_type="qa",
+    )
+    info = load_dense_teacher_weights(student, teacher_ckpt)
+    assert info["loaded_params"] > 0
+    assert info["missing_non_router"] == []
+    assert info["unexpected"] == []
+
+    # 2. Verify KD loss + backward flows finite gradients to router, bypass, and backbone
+    ids = torch.randint(4, 200, (2, 32))
+    attn = torch.ones(2, 32, dtype=torch.long)
+    attn[:, 26:] = 0  # padding
+    prot = torch.zeros(2, 32, dtype=torch.long)
+    prot[:, :6] = 1
+    with torch.no_grad():
+        t_out = teacher(input_ids=ids, attention_mask=attn)
+    s_out = student(
+        input_ids=ids,
+        attention_mask=attn,
+        protected_mask=prot,
+        start_positions=torch.tensor([8, 0]),
+        end_positions=torch.tensor([12, 0]),
+        is_impossible=torch.tensor([0.0, 1.0]),
+    )
+    logit_kd, hid_loss = compute_qa_distillation_loss(s_out, t_out, attn, temperature=2.0, hidden_beta=0.1)
+    assert torch.isfinite(logit_kd) and float(logit_kd.item()) >= 0.0
+    assert torch.isfinite(hid_loss) and float(hid_loss.item()) >= 0.0
+    total = 0.5 * s_out["task_loss"] + 0.5 * logit_kd + 0.1 * hid_loss + s_out["rate_loss"]
+    total.backward()
+    router_grads = [p.grad for n, p in student.named_parameters() if ".router." in n and p.grad is not None]
+    bypass_grads = [p.grad for n, p in student.named_parameters() if ".residual_bypass." in n and p.grad is not None]
+    assert len(router_grads) > 0 and all(torch.isfinite(g).all() for g in router_grads)
+    assert len(bypass_grads) > 0 and all(torch.isfinite(g).all() for g in bypass_grads)
+
+    # 3. End-to-end Stage 3 dry-run with Warm-Start + KD + Tau Annealing
+    out_dir = tmp_path / "stage3_kd_dry"
+    args = argparse.Namespace(
+        task="tydiqa_ar",
+        router_type="bi_lif",
+        head_type="linear",
+        config=None,
+        router_config="configs/stage3_router.yaml",
+        hardware_config="configs/kaggle_t4x2.yaml",
+        model_name_or_path=None,
+        attn_implementation="sdpa",
+        freeze_embeddings=True,
+        gradient_checkpointing=False,
+        fp16=False,
+        split_layer=2,
+        router_hidden_dim=32,
+        target_tau=0.6,
+        lambda_rate=0.05,
+        routing_mode="packed",
+        upper_local_mask_mode="distance_based",
+        max_length=64,
+        epochs=1,
+        batch_size=2,
+        grad_accum=1,
+        lr=1.5e-5,
+        head_lr=1.0e-4,
+        seed=42,
+        output_dir=str(out_dir),
+        resume_from=None,
+        save_steps=0,
+        save_checkpoints=False,
+        hf_backup_repo=None,
+        init_from_dense=str(teacher_ckpt),
+        distill_alpha=0.5,
+        distill_temp=2.0,
+        distill_hidden_beta=0.1,
+        tau_anneal_epochs=0.5,
+        dry_run=True,
+        tiny_dummy_model=True,
+    )
+    metrics = run_stage3_training(args)
+    assert metrics["init_from_dense"] is True
+    assert metrics["distill_alpha"] == 0.5
+    assert metrics["mean_kd_loss"] > 0.0
+    assert (out_dir / "metrics_epoch_1.json").exists()

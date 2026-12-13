@@ -140,6 +140,106 @@ def load_compact_trainable_state(
     return missing, unexpected, meta
 
 
+def resolve_checkpoint_path(
+    spec: Union[str, Path],
+    *,
+    token: Optional[str] = None,
+) -> Path:
+    """Resolve either a local checkpoint path or an `hf://<owner>/<repo>/<file>` URI.
+
+    Downloads HF Hub files into `$HF_HUB_CACHE` (node-local `/tmp` on HPC) so
+    zero home-directory disk quota is consumed.
+    """
+    spec_str = str(spec).strip()
+    if spec_str.startswith("hf://"):
+        rest = spec_str[len("hf://") :].strip("/")
+        parts = rest.split("/")
+        if len(parts) < 3:
+            raise ValueError(
+                f"Invalid hf:// URI '{spec_str}'. Expected 'hf://<owner>/<repo>/<path/in/repo>'."
+            )
+        repo_id = f"{parts[0]}/{parts[1]}"
+        filename = "/".join(parts[2:])
+        hf_token = token or os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN")
+        from huggingface_hub import hf_hub_download
+
+        logger.info("Downloading compact checkpoint from HF Hub: %s / %s", repo_id, filename)
+        local_file = hf_hub_download(
+            repo_id=repo_id,
+            filename=filename,
+            repo_type="model",
+            token=hf_token,
+        )
+        return Path(local_file)
+
+    local_path = Path(spec_str)
+    if not local_path.exists():
+        raise FileNotFoundError(f"Checkpoint file not found: {local_path}")
+    return local_path
+
+
+def load_dense_teacher_weights(
+    student_model: nn.Module,
+    ckpt_spec: Union[str, Path, Dict[str, Any]],
+    *,
+    map_location: Union[str, torch.device] = "cpu",
+    token: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Warm-start a routed Stage 3 student model from a trained Dense Teacher checkpoint.
+
+    Loads all matching backbone (`backbone.backbone.*`) and task-head (`head.*`)
+    parameters while leaving newly introduced `backbone.router.*` and
+    `backbone.residual_bypass.*` parameters randomly initialized.
+    """
+    if isinstance(ckpt_spec, dict):
+        payload = ckpt_spec
+    else:
+        resolved = resolve_checkpoint_path(ckpt_spec, token=token)
+        payload = torch.load(str(resolved), map_location=map_location, weights_only=False)
+
+    missing, unexpected, meta = load_compact_trainable_state(
+        student_model,
+        payload,
+        map_location=map_location,
+        strict_trainable=False,
+    )
+    raw_student = _unwrap_model(student_model)
+    loaded_backbone_or_head = 0
+    missing_non_router_trainable: List[str] = []
+    missing_set = set(missing)
+    for name, param in raw_student.named_parameters():
+        if not param.requires_grad:
+            continue
+        if name in missing_set:
+            if not (".router." in name or ".residual_bypass." in name or name.startswith("router.")):
+                missing_non_router_trainable.append(name)
+        else:
+            loaded_backbone_or_head += param.numel()
+
+    if unexpected:
+        logger.warning("Dense warm-start had %d unexpected keys: %s", len(unexpected), unexpected[:5])
+    if missing_non_router_trainable:
+        logger.warning(
+            "Dense warm-start missing %d non-router trainable keys (e.g. different head): %s",
+            len(missing_non_router_trainable),
+            missing_non_router_trainable[:5],
+        )
+
+    logger.info(
+        "Dense warm-start loaded %d trainable backbone/head params (teacher epoch=%s, best_metric=%.4f)",
+        loaded_backbone_or_head,
+        meta.get("epoch", "?"),
+        float(meta.get("best_metric", 0.0) or 0.0),
+    )
+    return {
+        "loaded_params": loaded_backbone_or_head,
+        "missing_non_router": missing_non_router_trainable,
+        "unexpected": unexpected,
+        "teacher_meta": meta,
+        "payload": payload,
+    }
+
+
 def upload_compact_checkpoint_to_hf(
     model: Optional[nn.Module],
     *,

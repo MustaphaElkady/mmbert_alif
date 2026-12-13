@@ -12,6 +12,7 @@ Supports:
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import logging
 import math
@@ -20,7 +21,7 @@ import sys
 import time
 from functools import partial
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import torch
 import torch.distributed as dist
@@ -75,7 +76,11 @@ from src.train_baseline import (
     setup_distributed,
     str2bool,
 )
-from src.utils.hf_checkpoint import upload_compact_checkpoint_to_hf
+from src.utils.hf_checkpoint import (
+    load_compact_trainable_state,
+    load_dense_teacher_weights,
+    upload_compact_checkpoint_to_hf,
+)
 
 logger = logging.getLogger("stage3_train")
 
@@ -202,10 +207,67 @@ def parse_stage3_args() -> argparse.Namespace:
     parser.add_argument("--resume_from", type=str, default=None)
     parser.add_argument("--save_steps", type=int, default=250, help="Save mid-epoch checkpoint every N optimizer steps (0 to disable).")
     parser.add_argument("--save_checkpoints", type=str2bool, default=True, help="Save heavy .pt checkpoints (set False on tight-quota HPC to save JSON metrics only).")
-    parser.add_argument("--hf_backup_repo", type=str, default=None, help="Optional private HF repo ID for live auto-upload/auto-restore (uses HF_TOKEN env var).")
+    parser.add_argument("--hf_backup_repo", type=str, default=None, help="Optional HF repo ID for live auto-upload/auto-restore (uses HF_TOKEN env var).")
+    parser.add_argument(
+        "--init_from_dense",
+        type=str,
+        default=None,
+        help="Optional local path or hf://<owner>/<repo>/<path> URI of a trained Dense Teacher checkpoint for Warm-Start + KD.",
+    )
+    parser.add_argument("--distill_alpha", type=float, default=0.0, help="Weight on Dense Teacher logit/NoAns KD loss (0.0 disables teacher KD; e.g. 0.5).")
+    parser.add_argument("--distill_temp", type=float, default=2.0, help="Softmax temperature T for Dense Teacher knowledge distillation.")
+    parser.add_argument("--distill_hidden_beta", type=float, default=0.0, help="Weight on valid-token cosine hidden-state alignment vs Dense Teacher (e.g. 0.1).")
+    parser.add_argument("--tau_anneal_epochs", type=float, default=0.0, help="Linearly anneal routing keep-rate tau from 1.0 -> target_tau over first N epochs (e.g. 0.5).")
     parser.add_argument("--dry_run", action="store_true")
     parser.add_argument("--tiny_dummy_model", action="store_true")
     return parser.parse_args()
+
+
+def compute_qa_distillation_loss(
+    student_out: Dict[str, Any],
+    teacher_out: Dict[str, Any],
+    attention_mask: torch.Tensor,
+    *,
+    temperature: float = 2.0,
+    hidden_beta: float = 0.1,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Compute FP32 masked span-logit KL + NoAns soft-target KD + cosine hidden-state alignment."""
+    t = max(1e-3, float(temperature))
+    valid = attention_mask.bool()
+    neg_inf = torch.tensor(-1e4, device=attention_mask.device, dtype=torch.float32)
+
+    s_start = student_out["start_logits"].float().masked_fill(~valid, neg_inf)
+    t_start = teacher_out["start_logits"].detach().float().masked_fill(~valid, neg_inf)
+    s_end = student_out["end_logits"].float().masked_fill(~valid, neg_inf)
+    t_end = teacher_out["end_logits"].detach().float().masked_fill(~valid, neg_inf)
+
+    kl_start = F.kl_div(
+        F.log_softmax(s_start / t, dim=-1),
+        F.softmax(t_start / t, dim=-1),
+        reduction="batchmean",
+    ) * (t * t)
+    kl_end = F.kl_div(
+        F.log_softmax(s_end / t, dim=-1),
+        F.softmax(t_end / t, dim=-1),
+        reduction="batchmean",
+    ) * (t * t)
+    kl_span = 0.5 * (kl_start + kl_end)
+
+    # Calibrated NoAns binary soft-target KD (prevents pruned routers from collapsing into NoAns shortcut)
+    s_no = student_out["no_ans_logit"].float()
+    t_no = teacher_out["no_ans_logit"].detach().float()
+    kd_no_ans = F.binary_cross_entropy_with_logits(s_no / t, torch.sigmoid(t_no / t)) * (t * t)
+    logit_kd = kl_span + 0.5 * kd_no_ans
+
+    hid_loss = torch.zeros((), device=attention_mask.device, dtype=torch.float32)
+    if hidden_beta > 0.0 and "last_hidden_state" in student_out and "last_hidden_state" in teacher_out:
+        h_s = student_out["last_hidden_state"].float()
+        h_t = teacher_out["last_hidden_state"].detach().float()
+        cos = F.cosine_similarity(h_s, h_t, dim=-1, eps=1e-6)
+        mask_f = valid.float()
+        hid_loss = ((1.0 - cos) * mask_f).sum() / mask_f.sum().clamp_min(1.0)
+
+    return logit_kd, hid_loss
 
 
 def _hf_auto_upload(local_files: List[Path], repo_id: Optional[str], run_subdir: str) -> None:
@@ -490,6 +552,38 @@ def run_stage3_training(args: argparse.Namespace) -> Dict[str, Any]:
             with open(output_dir / "architecture_summary.json", "w", encoding="utf-8") as f:
                 json.dump({"backbone": arch_info, "router": routed_encoder.router_info, "head_type": head_type}, f, indent=2)
 
+        # Optional Stage-3 Two-Stage Recovery: Warm-Start from trained Dense Teacher + Frozen Teacher KD
+        init_from_dense = getattr(args, "init_from_dense", None)
+        distill_alpha = float(getattr(args, "distill_alpha", 0.0) or 0.0)
+        distill_temp = float(getattr(args, "distill_temp", 2.0) or 2.0)
+        distill_hidden_beta = float(getattr(args, "distill_hidden_beta", 0.0) or 0.0)
+        tau_anneal_epochs = float(getattr(args, "tau_anneal_epochs", 0.0) or 0.0)
+        use_kd = bool(init_from_dense) and (distill_alpha > 0.0 or distill_hidden_beta > 0.0) and task != "wojood_ner"
+
+        teacher_model: Optional[nn.Module] = None
+        if init_from_dense:
+            teacher_backbone_copy = copy.deepcopy(backbone) if use_kd else None
+            teacher_head_copy = copy.deepcopy(head) if use_kd else None
+
+            warm_info = load_dense_teacher_weights(model, init_from_dense, map_location="cpu")
+            if is_main:
+                logger.info(
+                    "Warm-started Stage 3 (%s) from Dense Teacher '%s' | loaded=%d params | KD=%s (alpha=%.2f, T=%.1f, hid_beta=%.2f, tau_anneal=%.2f ep)",
+                    router_type, init_from_dense, warm_info["loaded_params"],
+                    use_kd, distill_alpha, distill_temp, distill_hidden_beta, tau_anneal_epochs,
+                )
+
+            if use_kd and teacher_backbone_copy is not None and teacher_head_copy is not None:
+                if hasattr(teacher_backbone_copy, "gradient_checkpointing_disable"):
+                    teacher_backbone_copy.gradient_checkpointing_disable()
+                teacher_enc = RoutedMmBertEncoder(teacher_backbone_copy, router_type="none", split_layer=split_layer)
+                teacher_model = RoutedMmBertTaskModel(teacher_enc, teacher_head_copy, task_type="qa")
+                load_compact_trainable_state(teacher_model, warm_info["payload"], map_location="cpu", strict_trainable=False)
+                teacher_model.to(device)
+                teacher_model.eval()
+                for p in teacher_model.parameters():
+                    p.requires_grad_(False)
+
         model.to(device)
         if is_distributed:
             model = DDP(
@@ -562,6 +656,7 @@ def run_stage3_training(args: argparse.Namespace) -> Dict[str, Any]:
             model.train()
             optimizer.zero_grad(set_to_none=True)
             epoch_loss = 0.0
+            kd_loss_acc = 0.0
             keep_acc, adj_acc, rloss_acc, rfr_acc = 0.0, 0.0, 0.0, 0.0
             stat_n = 0
             opt_steps = 0
@@ -587,6 +682,16 @@ def run_stage3_training(args: argparse.Namespace) -> Dict[str, Any]:
                     raw_model_ref.set_gamma_scale(1.0)
                     raw_model_ref.set_rate_loss_scale(1.0)
 
+                # Optional gradual tau annealing: smoothly tighten 1.0 -> target_tau over tau_anneal_epochs
+                step_tau: Optional[float] = None
+                if tau_anneal_epochs > 0.0 and router_type != "none":
+                    ep_prog = (epoch - 1) + float(opt_steps) / float(max(1, steps_per_epoch))
+                    if ep_prog < tau_anneal_epochs:
+                        frac = ep_prog / tau_anneal_epochs
+                        step_tau = float(1.0 - frac * (1.0 - target_tau))
+                    else:
+                        step_tau = float(target_tau)
+
                 input_ids = batch["input_ids"].to(device, non_blocking=True)
                 attention_mask = batch["attention_mask"].to(device, non_blocking=True)
 
@@ -596,12 +701,18 @@ def run_stage3_training(args: argparse.Namespace) -> Dict[str, Any]:
                     protected_mask = torch.zeros_like(attention_mask)
                     protected_mask[:, 0] = 1  # Always protect [CLS]
 
+                teacher_out = None
+                if teacher_model is not None:
+                    with torch.no_grad(), get_amp_autocast(device, use_fp16):
+                        teacher_out = teacher_model(input_ids=input_ids, attention_mask=attention_mask)
+
                 with get_amp_autocast(device, use_fp16):
                     if task == "wojood_ner":
                         outputs = model(
                             input_ids=input_ids,
                             attention_mask=attention_mask,
                             protected_mask=protected_mask,
+                            target_tau=step_tau,
                             labels=batch["labels"].to(device, non_blocking=True),
                             loss_mask=batch["loss_mask"].to(device, non_blocking=True),
                         )
@@ -610,11 +721,34 @@ def run_stage3_training(args: argparse.Namespace) -> Dict[str, Any]:
                             input_ids=input_ids,
                             attention_mask=attention_mask,
                             protected_mask=protected_mask,
+                            target_tau=step_tau,
                             start_positions=batch["start_positions"].to(device, non_blocking=True),
                             end_positions=batch["end_positions"].to(device, non_blocking=True),
                             is_impossible=batch["is_impossible"].to(device, non_blocking=True),
                         )
-                    loss = outputs["loss"] / grad_accum
+
+                    if teacher_out is not None:
+                        logit_kd, hid_loss = compute_qa_distillation_loss(
+                            outputs,
+                            teacher_out,
+                            attention_mask,
+                            temperature=distill_temp,
+                            hidden_beta=distill_hidden_beta,
+                        )
+                        task_loss = outputs.get("task_loss", outputs["loss"])
+                        rate_loss = outputs.get("rate_loss", 0.0)
+                        total_loss = (
+                            (1.0 - distill_alpha) * task_loss
+                            + distill_alpha * logit_kd
+                            + distill_hidden_beta * hid_loss
+                            + rate_loss
+                        )
+                        outputs["loss"] = total_loss
+                        outputs["kd_loss"] = logit_kd.detach()
+                        kd_loss_acc += float(logit_kd.item())
+                        loss = total_loss / grad_accum
+                    else:
+                        loss = outputs["loss"] / grad_accum
 
                 scaler.scale(loss).backward()
                 epoch_loss += float(outputs["loss"].item())
@@ -644,6 +778,10 @@ def run_stage3_training(args: argparse.Namespace) -> Dict[str, Any]:
                                 f" | adj={float(outputs['token_adjacency_rate'].item()):.3f}"
                                 f" | r_loss={float(outputs['rate_loss'].item()):.4f}"
                             )
+                        if "kd_loss" in outputs:
+                            rt_msg += f" | kd={float(outputs['kd_loss'].item()):.4f}"
+                        if step_tau is not None:
+                            rt_msg += f" | cur_tau={step_tau:.2f}"
                         logger.info(
                             "Epoch %d | Step %d | loss=%.4f | lr=%.2e%s",
                             epoch, global_step, float(outputs["loss"].item()), scheduler.get_last_lr()[0], rt_msg,
@@ -712,6 +850,9 @@ def run_stage3_training(args: argparse.Namespace) -> Dict[str, Any]:
                     "router_type": router_type,
                     "head_type": head_type,
                     "target_tau": target_tau,
+                    "init_from_dense": bool(init_from_dense),
+                    "distill_alpha": distill_alpha if use_kd else 0.0,
+                    "mean_kd_loss": round(kd_loss_acc / max(1, step_idx), 6) if use_kd else 0.0,
                     "global_step": global_step,
                     "train_loss": round(avg_train_loss, 6),
                     "epoch_time_sec": round(elapsed_sec, 2),
