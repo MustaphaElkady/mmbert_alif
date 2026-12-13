@@ -121,8 +121,9 @@ def compute_ner_metrics(
     total_gold_spans = 0
 
     for gold_raw, pred_raw in zip(gold_spans_list, pred_spans_list):
-        gold_set: Set[Span] = set(gold_raw)
-        pred_set: Set[Span] = set(pred_raw)
+        # Coerce inner spans to hashable (int, int, str) tuples (PyTorch 2.5 pin_memory can convert tuples to lists)
+        gold_set: Set[Span] = {(int(s[0]), int(s[1]), str(s[2])) for s in gold_raw}
+        pred_set: Set[Span] = {(int(s[0]), int(s[1]), str(s[2])) for s in pred_raw}
 
         total_gold_spans += len(gold_set)
         total_pred_spans += len(pred_set)
