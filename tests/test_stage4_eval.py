@@ -316,7 +316,7 @@ def test_stage3_dense_warmstart_and_kd_end_to_end(tmp_path: Path):
     assert info["missing_non_router"] == []
     assert info["unexpected"] == []
 
-    # 2. Verify KD loss + backward flows finite gradients to router, bypass, and backbone
+    # 2. Verify KD loss has exact 0.0 minimum when student == teacher, and flows finite grads to router & bypass
     ids = torch.randint(4, 200, (2, 32))
     attn = torch.ones(2, 32, dtype=torch.long)
     attn[:, 26:] = 0  # padding
@@ -324,6 +324,10 @@ def test_stage3_dense_warmstart_and_kd_end_to_end(tmp_path: Path):
     prot[:, :6] = 1
     with torch.no_grad():
         t_out = teacher(input_ids=ids, attention_mask=attn)
+    zero_kd, zero_hid = compute_qa_distillation_loss(t_out, t_out, attn, temperature=2.0, hidden_beta=0.1)
+    assert float(zero_kd.item()) < 1e-5
+    assert float(zero_hid.item()) < 1e-5
+
     s_out = student(
         input_ids=ids,
         attention_mask=attn,
@@ -342,8 +346,8 @@ def test_stage3_dense_warmstart_and_kd_end_to_end(tmp_path: Path):
     assert len(router_grads) > 0 and all(torch.isfinite(g).all() for g in router_grads)
     assert len(bypass_grads) > 0 and all(torch.isfinite(g).all() for g in bypass_grads)
 
-    # 3. End-to-end Stage 3 dry-run with Warm-Start + KD + Tau Annealing
-    out_dir = tmp_path / "stage3_kd_dry"
+    # 3. End-to-end Stage 3 Plug-and-Play Frozen-Backbone dry-run with Warm-Start + KD + Tau Annealing + Epoch-0 Eval
+    out_dir = tmp_path / "stage3_pnp_dry"
     args = argparse.Namespace(
         task="tydiqa_ar",
         router_type="bi_lif",
@@ -366,8 +370,8 @@ def test_stage3_dense_warmstart_and_kd_end_to_end(tmp_path: Path):
         epochs=1,
         batch_size=2,
         grad_accum=1,
-        lr=1.5e-5,
-        head_lr=1.0e-4,
+        lr=3e-4,
+        head_lr=3e-4,
         seed=42,
         output_dir=str(out_dir),
         resume_from=None,
@@ -375,15 +379,17 @@ def test_stage3_dense_warmstart_and_kd_end_to_end(tmp_path: Path):
         save_checkpoints=False,
         hf_backup_repo=None,
         init_from_dense=str(teacher_ckpt),
-        distill_alpha=0.5,
+        freeze_backbone_for_router=True,
+        eval_before_train=True,
+        distill_alpha=0.7,
         distill_temp=2.0,
-        distill_hidden_beta=0.1,
-        tau_anneal_epochs=0.5,
+        distill_hidden_beta=0.5,
+        tau_anneal_epochs=0.25,
         dry_run=True,
         tiny_dummy_model=True,
     )
     metrics = run_stage3_training(args)
     assert metrics["init_from_dense"] is True
-    assert metrics["distill_alpha"] == 0.5
-    assert metrics["mean_kd_loss"] > 0.0
+    assert metrics["distill_alpha"] == 0.7
+    assert (out_dir / "metrics_epoch_0_zeroshot.json").exists()
     assert (out_dir / "metrics_epoch_1.json").exists()

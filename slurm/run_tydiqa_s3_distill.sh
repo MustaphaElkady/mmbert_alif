@@ -47,11 +47,11 @@ SEED=${2:-42}
 TAU=${3:-0.6}
 TAU_TAG=${TAU/./p}
 
-echo "=== Running Stage 3 Dense Warm-Start + KD Recovery | router=${ROUTER} | tau=${TAU} | seed=${SEED} ==="
+echo "=== Running Stage 3 Plug-and-Play Frozen-Backbone Router KD | router=${ROUTER} | tau=${TAU} | seed=${SEED} ==="
 echo "Teacher: ${DENSE_TEACHER_URI}"
 python3 -c "import transformers, torch; print('torch:', torch.__version__, '| transformers:', transformers.__version__, '| cuda:', torch.cuda.is_available())"
 
-RES_OUT="results/hpc_tydiqa_kd_${ROUTER}_tau${TAU_TAG}_seed${SEED}"
+RES_OUT="results/hpc_tydiqa_pnp_${ROUTER}_tau${TAU_TAG}_seed${SEED}"
 mkdir -p "${RES_OUT}"
 
 python3 src/train_stage3.py \
@@ -64,17 +64,19 @@ python3 src/train_stage3.py \
     --hardware_config configs/hpc_a100_mig.yaml \
     --max_length 2048 \
     --epochs 2 \
-    --lr 1.5e-5 \
-    --head_lr 1.0e-4 \
+    --lr 3.0e-4 \
+    --head_lr 3.0e-4 \
     --init_from_dense "${DENSE_TEACHER_URI}" \
-    --distill_alpha 0.5 \
+    --freeze_backbone_for_router True \
+    --eval_before_train True \
+    --distill_alpha 0.7 \
     --distill_temp 2.0 \
-    --distill_hidden_beta 0.1 \
-    --tau_anneal_epochs 0.5 \
+    --distill_hidden_beta 0.5 \
+    --tau_anneal_epochs 0.25 \
     --seed "${SEED}" \
     --save_steps 0 \
     --save_checkpoints False \
     --hf_backup_repo "${HF_BACKUP_REPO}" \
     --output_dir "${RES_OUT}"
 
-echo "=== Completed Stage 3 KD Recovery (router=${ROUTER}, tau=${TAU}, seed=${SEED}) -> ${RES_OUT} ==="
+echo "=== Completed Stage 3 Plug-and-Play KD (router=${ROUTER}, tau=${TAU}, seed=${SEED}) -> ${RES_OUT} ==="

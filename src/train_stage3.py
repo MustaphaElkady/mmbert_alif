@@ -218,6 +218,18 @@ def parse_stage3_args() -> argparse.Namespace:
     parser.add_argument("--distill_temp", type=float, default=2.0, help="Softmax temperature T for Dense Teacher knowledge distillation.")
     parser.add_argument("--distill_hidden_beta", type=float, default=0.0, help="Weight on valid-token cosine hidden-state alignment vs Dense Teacher (e.g. 0.1).")
     parser.add_argument("--tau_anneal_epochs", type=float, default=0.0, help="Linearly anneal routing keep-rate tau from 1.0 -> target_tau over first N epochs (e.g. 0.5).")
+    parser.add_argument(
+        "--freeze_backbone_for_router",
+        type=str2bool,
+        default=False,
+        help="Plug-and-play mode: freeze trained Dense backbone & head (in eval mode) and train ONLY the 0.9M router + residual bypass.",
+    )
+    parser.add_argument(
+        "--eval_before_train",
+        type=str2bool,
+        default=False,
+        help="Evaluate Epoch-0 zero-shot metrics on validation before Step 1 (useful with --init_from_dense).",
+    )
     parser.add_argument("--dry_run", action="store_true")
     parser.add_argument("--tiny_dummy_model", action="store_true")
     return parser.parse_args()
@@ -253,10 +265,13 @@ def compute_qa_distillation_loss(
     ) * (t * t)
     kl_span = 0.5 * (kl_start + kl_end)
 
-    # Calibrated NoAns binary soft-target KD (prevents pruned routers from collapsing into NoAns shortcut)
+    # Calibrated NoAns exact Bernoulli KL divergence (minimum 0.0 when s_no == t_no)
     s_no = student_out["no_ans_logit"].float()
     t_no = teacher_out["no_ans_logit"].detach().float()
-    kd_no_ans = F.binary_cross_entropy_with_logits(s_no / t, torch.sigmoid(t_no / t)) * (t * t)
+    p_t = torch.sigmoid(t_no / t).clamp(1e-6, 1.0 - 1e-6)
+    ce_no = F.binary_cross_entropy_with_logits(s_no / t, p_t)
+    ent_t = -(p_t * torch.log(p_t) + (1.0 - p_t) * torch.log(1.0 - p_t)).mean()
+    kd_no_ans = (ce_no - ent_t).clamp_min(0.0) * (t * t)
     logit_kd = kl_span + 0.5 * kd_no_ans
 
     hid_loss = torch.zeros((), device=attention_mask.device, dtype=torch.float32)
@@ -584,6 +599,26 @@ def run_stage3_training(args: argparse.Namespace) -> Dict[str, Any]:
                 for p in teacher_model.parameters():
                     p.requires_grad_(False)
 
+        freeze_backbone_for_router = bool(getattr(args, "freeze_backbone_for_router", False))
+        eval_before_train = bool(getattr(args, "eval_before_train", False))
+        if freeze_backbone_for_router:
+            trainable_router_params = 0
+            frozen_dense_params = 0
+            for name, param in model.named_parameters():
+                if ".router." in name or ".residual_bypass." in name or name.startswith("router."):
+                    param.requires_grad_(True)
+                    trainable_router_params += param.numel()
+                else:
+                    param.requires_grad_(False)
+                    frozen_dense_params += param.numel()
+            if is_main:
+                logger.info(
+                    "Plug-and-Play Router Mode: froze %d Dense backbone+head params; training ONLY %d router+bypass params (%.2f%%)",
+                    frozen_dense_params,
+                    trainable_router_params,
+                    100.0 * trainable_router_params / max(1, trainable_router_params + frozen_dense_params),
+                )
+
         model.to(device)
         if is_distributed:
             model = DDP(
@@ -649,11 +684,30 @@ def run_stage3_training(args: argparse.Namespace) -> Dict[str, Any]:
                 history = json.load(f)
 
         final_metrics: Dict[str, Any] = {}
+        if eval_before_train and is_main and start_epoch == 1 and task != "wojood_ner":
+            z_metrics = evaluate_extractive_qa(
+                raw_model_ref, val_loader, examples=eval_qa_examples or [], device=device, use_fp16=use_fp16,
+                max_answer_length=int(ds_cfg.get("max_answer_length", 64)),
+                no_ans_threshold=float(tr_cfg.get("no_ans_threshold", 0.5)),
+                tune_no_ans_threshold=bool(tr_cfg.get("tune_no_ans_threshold", True)),
+            )
+            logger.info(
+                "Epoch 0 (Zero-Shot Warm-Start @ tau=%.2f) | f1=%.4f | tuned_f1=%.4f | has_ans_f1=%.4f | eval_loss=%.4f | ece=%.4f",
+                target_tau, z_metrics.get("f1", 0.0), z_metrics.get("tuned_f1", 0.0),
+                z_metrics.get("has_ans_f1", 0.0), z_metrics.get("eval_loss", 0.0), z_metrics.get("ece", 0.0),
+            )
+            with open(output_dir / "metrics_epoch_0_zeroshot.json", "w", encoding="utf-8") as f:
+                json.dump({"epoch": 0, "router_type": router_type, "target_tau": target_tau, **z_metrics}, f, indent=2, ensure_ascii=False)
+
         for epoch in range(start_epoch, epochs + 1):
             if train_sampler is not None:
                 train_sampler.set_epoch(epoch)
 
             model.train()
+            if freeze_backbone_for_router:
+                # Keep frozen Dense backbone & QA head in deterministic eval() (zero dropout noise!)
+                raw_model_ref.backbone.backbone.eval()
+                raw_model_ref.head.eval()
             optimizer.zero_grad(set_to_none=True)
             epoch_loss = 0.0
             kd_loss_acc = 0.0

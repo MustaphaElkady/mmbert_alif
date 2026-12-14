@@ -285,39 +285,44 @@ class RoutedMmBertEncoder(nn.Module):
                 router_outputs=None,
             )
 
-        # 1. Embeddings
-        hidden_states = self.backbone.embeddings(input_ids)  # [B, N, D]
-        position_ids = torch.arange(seq_len, dtype=torch.long, device=device).unsqueeze(0).expand(bsz, seq_len)
-
-        local_window = int(getattr(self.config, "local_attention", 128) or 128)
-        global_every_n = int(getattr(self.config, "global_attn_every_n_layers", 3) or 3)
-        use_grad_ckpt = bool(getattr(self.backbone, "gradient_checkpointing", False)) or bool(
-            getattr(self.backbone, "is_gradient_checkpointing", False)
+        # 1. Embeddings + Lower layers (0 .. split_layer - 1) on full [B, N, D]
+        # When lower backbone layers are frozen (plug-and-play router distillation),
+        # skip autograd graph through lower layers to halve training time & VRAM.
+        lower_requires_grad = any(p.requires_grad for p in self.backbone.embeddings.parameters()) or any(
+            p.requires_grad for idx_l in range(self.split_layer) for p in self.backbone.layers[idx_l].parameters()
         )
+        with torch.set_grad_enabled(torch.is_grad_enabled() and lower_requires_grad):
+            hidden_states = self.backbone.embeddings(input_ids)  # [B, N, D]
+            position_ids = torch.arange(seq_len, dtype=torch.long, device=device).unsqueeze(0).expand(bsz, seq_len)
 
-        # 2. Lower layers (0 .. split_layer - 1) on full [B, N, D]
-        full_mask_4d, sliding_mask_4d = build_position_aware_4d_masks(
-            attention_mask=attention_mask,
-            position_ids=position_ids,
-            local_window=local_window,
-            dtype=hidden_states.dtype,
-            upper_local_mask_mode="distance_based",
-        )
-        lower_pos_emb = _compute_rotary_embeddings(self.backbone, hidden_states, position_ids)
-
-        for layer_idx in range(self.split_layer):
-            hidden_states = _run_encoder_layer(
-                layer=self.backbone.layers[layer_idx],
-                layer_idx=layer_idx,
-                hidden_states=hidden_states,
-                attention_mask_2d=attention_mask,
-                full_mask_4d=full_mask_4d,
-                sliding_mask_4d=sliding_mask_4d,
-                position_ids=position_ids,
-                pos_emb_map=lower_pos_emb,
-                global_every_n=global_every_n,
-                use_grad_ckpt=use_grad_ckpt,
+            local_window = int(getattr(self.config, "local_attention", 128) or 128)
+            global_every_n = int(getattr(self.config, "global_attn_every_n_layers", 3) or 3)
+            use_grad_ckpt = bool(getattr(self.backbone, "gradient_checkpointing", False)) or bool(
+                getattr(self.backbone, "is_gradient_checkpointing", False)
             )
+
+            full_mask_4d, sliding_mask_4d = build_position_aware_4d_masks(
+                attention_mask=attention_mask,
+                position_ids=position_ids,
+                local_window=local_window,
+                dtype=hidden_states.dtype,
+                upper_local_mask_mode="distance_based",
+            )
+            lower_pos_emb = _compute_rotary_embeddings(self.backbone, hidden_states, position_ids)
+
+            for layer_idx in range(self.split_layer):
+                hidden_states = _run_encoder_layer(
+                    layer=self.backbone.layers[layer_idx],
+                    layer_idx=layer_idx,
+                    hidden_states=hidden_states,
+                    attention_mask_2d=attention_mask,
+                    full_mask_4d=full_mask_4d,
+                    sliding_mask_4d=sliding_mask_4d,
+                    position_ids=position_ids,
+                    pos_emb_map=lower_pos_emb,
+                    global_every_n=global_every_n,
+                    use_grad_ckpt=use_grad_ckpt and lower_requires_grad,
+                )
 
         h_mid = hidden_states  # [B, N, D]
 
@@ -361,6 +366,9 @@ class RoutedMmBertEncoder(nn.Module):
 
             gather_idx = idx.unsqueeze(-1).expand(-1, -1, h_mid.size(-1))
             packed_h = torch.gather(h_mid, dim=1, index=gather_idx)               # [B, M, D]
+            # Apply STE gate BEFORE upper layers (1.0 in forward -> bit-exact; sends full
+            # self-attention importance gradients back to the router through Layers 12..22!)
+            packed_h = packed_h * sel_ste.to(packed_h.dtype).unsqueeze(-1)
             packed_pos_ids = torch.gather(position_ids, dim=1, index=idx)         # [B, M]
             packed_attn_mask = torch.gather(attention_mask, dim=1, index=idx)     # [B, M]
 
