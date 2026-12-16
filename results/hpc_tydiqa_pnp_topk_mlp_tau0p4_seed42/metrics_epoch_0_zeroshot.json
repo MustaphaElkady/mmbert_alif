@@ -1,0 +1,21 @@
+{
+  "epoch": 0,
+  "router_type": "topk_mlp",
+  "target_tau": 0.4,
+  "eval_loss": 7.067719,
+  "exact_match": 0.353265,
+  "f1": 0.37858,
+  "has_ans_em": 0.203125,
+  "has_ans_f1": 0.234546,
+  "no_ans_em": 0.975709,
+  "no_ans_precision": 0.241725,
+  "no_ans_recall": 0.975709,
+  "no_ans_f1": 0.38746,
+  "total_count": 1271.0,
+  "has_ans_count": 1024.0,
+  "no_ans_count": 247.0,
+  "best_no_ans_threshold": 0.7,
+  "tuned_f1": 0.418652,
+  "tuned_no_ans_f1": 0.50175,
+  "ece": 0.372736
+}

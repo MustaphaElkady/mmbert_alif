@@ -1,0 +1,21 @@
+{
+  "epoch": 0,
+  "router_type": "bi_alif",
+  "target_tau": 0.4,
+  "eval_loss": 6.281558,
+  "exact_match": 0.439811,
+  "f1": 0.510839,
+  "has_ans_em": 0.317383,
+  "has_ans_f1": 0.405544,
+  "no_ans_em": 0.947368,
+  "no_ans_precision": 0.378029,
+  "no_ans_recall": 0.947368,
+  "no_ans_f1": 0.540416,
+  "total_count": 1271.0,
+  "has_ans_count": 1024.0,
+  "no_ans_count": 247.0,
+  "best_no_ans_threshold": 0.65,
+  "tuned_f1": 0.516529,
+  "tuned_no_ans_f1": 0.585492,
+  "ece": 0.228452
+}
