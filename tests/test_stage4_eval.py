@@ -393,3 +393,28 @@ def test_stage3_dense_warmstart_and_kd_end_to_end(tmp_path: Path):
     assert metrics["distill_alpha"] == 0.7
     assert (out_dir / "metrics_epoch_0_zeroshot.json").exists()
     assert (out_dir / "metrics_epoch_1.json").exists()
+
+
+def test_hpc_robustness_runner_dummy(tmp_path: Path):
+    """Verify zero-disk Arabic Orthographic Noise robustness runner end-to-end on synthetic QA & NER."""
+    import argparse
+    from src.eval.run_hpc_robustness import main as run_robustness_main
+
+    args = argparse.Namespace(
+        hf_repo="dummy/repo",
+        model_name_or_path="dummy",
+        tasks=["wojood", "tydiqa"],
+        noise_levels=[0.0, 0.10],
+        qa_max_length=128,
+        qa_batch_size=4,
+        ner_batch_size=4,
+        seed=42,
+        output_dir=str(tmp_path),
+        tiny_dummy_model=True,
+    )
+    res = run_robustness_main(args)
+    assert "wojood" in res and "tydiqa" in res
+    assert (tmp_path / "hpc_robustness_wojood.json").exists()
+    assert (tmp_path / "hpc_robustness_tydiqa.json").exists()
+    assert len(res["tydiqa"]["models"]["dense_none"]["curve"]) == 2
+    assert len(res["wojood"]["models"]["wojood_multi_alif"]["curve"]) == 2

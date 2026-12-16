@@ -192,16 +192,7 @@ def perturb_qa_examples(
         p_q = perturb_arabic_text(ex.question, noise_prob=noise_prob, seed=seed + idx * 2, apply_clitic_spacing=True)
         # Keep context length-preserving (disable clitic spacing on context) so answer offsets stay valid
         p_c = perturb_arabic_text(ex.context, noise_prob=noise_prob, seed=seed + idx * 2 + 1, apply_clitic_spacing=False)
-        perturbed.append(
-            QAExample(
-                example_id=ex.example_id,
-                question=p_q,
-                context=p_c,
-                answers=list(ex.answers),
-                answer_starts=list(ex.answer_starts),
-                is_impossible=ex.is_impossible,
-            )
-        )
+        perturbed.append(replace(ex, question=p_q, context=p_c))
     return perturbed
 
 
@@ -236,9 +227,10 @@ def evaluate_ner_robustness_curve(
             {
                 "noise_prob": float(p),
                 "f1": f1,
+                "inner_f1": float(metrics.get("inner_nested_micro_f1", 0.0)),
                 "delta_vs_clean": round(f1 - clean_f1, 6),
                 "ece": float(metrics.get("ece", 0.0)),
-                "pber": float(metrics.get("pber", 0.0)),
+                "pber": float(metrics.get("partial_boundary_error_rate", metrics.get("pber", 0.0))),
             }
         )
     return {"task": "wojood_ner", "curve": results}
@@ -274,7 +266,9 @@ def evaluate_qa_robustness_curve(
             {
                 "noise_prob": float(p),
                 "f1": f1,
-                "em": float(metrics.get("em", 0.0)),
+                "em": float(metrics.get("exact_match", metrics.get("em", 0.0))),
+                "has_ans_f1": float(metrics.get("has_ans_f1", 0.0)),
+                "no_ans_f1": float(metrics.get("no_ans_f1", 0.0)),
                 "delta_vs_clean": round(f1 - clean_f1, 6),
                 "ece": float(metrics.get("ece", 0.0)),
             }
