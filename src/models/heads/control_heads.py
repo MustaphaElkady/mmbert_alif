@@ -336,6 +336,8 @@ def build_stage2_ner_head(
     pos_weight: float = 2.0,
     focal_gamma: float = 1.0,
     use_jit: bool = True,
+    spike_mode: str = "hard",
+    readout_mode: str = "both",
 ) -> Tuple[nn.Module, Dict[str, Any]]:
     """Factory for Stage 2 NER heads (`linear`, `dual_gru`, `multi_lif`, `multi_alif`)."""
     if head_type == "multi_alif":
@@ -353,8 +355,15 @@ def build_stage2_ner_head(
             pos_weight=pos_weight,
             focal_gamma=focal_gamma,
             use_jit=use_jit,
+            spike_mode=spike_mode,
+            readout_mode=readout_mode,
         )
-        return head, {"head_type": head_type, "trainable_params": count_trainable_params(head)}
+        return head, {
+            "head_type": head_type,
+            "spike_mode": spike_mode,
+            "readout_mode": readout_mode,
+            "trainable_params": count_trainable_params(head),
+        }
 
     if head_type == "multi_lif":
         head = MultiTimescaleALIFNERHead(
@@ -371,8 +380,15 @@ def build_stage2_ner_head(
             pos_weight=pos_weight,
             focal_gamma=focal_gamma,
             use_jit=use_jit,
+            spike_mode=spike_mode,
+            readout_mode=readout_mode,
         )
-        return head, {"head_type": head_type, "trainable_params": count_trainable_params(head)}
+        return head, {
+            "head_type": head_type,
+            "spike_mode": spike_mode,
+            "readout_mode": readout_mode,
+            "trainable_params": count_trainable_params(head),
+        }
 
     if head_type == "dual_gru":
         ref_alif = MultiTimescaleALIFNERHead(
@@ -420,6 +436,8 @@ def build_stage2_qa_head(
     no_ans_loss_weight: float = 1.0,
     no_ans_pos_weight: float = 1.0,
     use_jit: bool = True,
+    spike_mode: str = "hard",
+    readout_mode: str = "both",
 ) -> Tuple[nn.Module, Dict[str, Any]]:
     """Factory for Stage 2 QA heads (`dual_gru`, `multi_lif`, `multi_alif`)."""
     if head_type == "multi_alif":
@@ -435,8 +453,15 @@ def build_stage2_qa_head(
             no_ans_loss_weight=no_ans_loss_weight,
             no_ans_pos_weight=no_ans_pos_weight,
             use_jit=use_jit,
+            spike_mode=spike_mode,
+            readout_mode=readout_mode,
         )
-        return head, {"head_type": head_type, "trainable_params": count_trainable_params(head)}
+        return head, {
+            "head_type": head_type,
+            "spike_mode": spike_mode,
+            "readout_mode": readout_mode,
+            "trainable_params": count_trainable_params(head),
+        }
 
     if head_type == "multi_lif":
         head = MultiTimescaleALIFQAHead(
@@ -451,8 +476,15 @@ def build_stage2_qa_head(
             no_ans_loss_weight=no_ans_loss_weight,
             no_ans_pos_weight=no_ans_pos_weight,
             use_jit=use_jit,
+            spike_mode=spike_mode,
+            readout_mode=readout_mode,
         )
-        return head, {"head_type": head_type, "trainable_params": count_trainable_params(head)}
+        return head, {
+            "head_type": head_type,
+            "spike_mode": spike_mode,
+            "readout_mode": readout_mode,
+            "trainable_params": count_trainable_params(head),
+        }
 
     if head_type == "dual_gru":
         ref_alif = MultiTimescaleALIFQAHead(

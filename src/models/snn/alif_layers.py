@@ -70,7 +70,7 @@ class FastSigmoidSurrogate(torch.autograd.Function):
         (x,) = ctx.saved_tensors
         alpha = ctx.alpha
         denom = (1.0 + alpha * x.abs()).pow(2)
-        grad_x = grad_output / denom
+        grad_x = grad_output * 0.5 / denom
         return grad_x, None
 
 
@@ -90,6 +90,7 @@ def _logit(p: torch.Tensor) -> torch.Tensor:
 @torch.jit.script
 def _alif_chunk_atan_jit(
     currents: torch.Tensor,
+    mask: torch.Tensor,
     beta: torch.Tensor,
     rho: torch.Tensor,
     theta_0: torch.Tensor,
@@ -98,12 +99,14 @@ def _alif_chunk_atan_jit(
     b_init: torch.Tensor,
     s_init: torch.Tensor,
     alpha: float,
+    hard_spikes: bool,
 ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    """TorchScript-compiled ALIF recurrence chunk with ATan STE surrogate.
+    """TorchScript-compiled ALIF recurrence chunk with ATan STE (hard) or Continuous-Soft activation.
 
-    Using a straight-through differentiable ATan proxy inside TorchScript avoids Python
-    per-timestep dispatch overhead while preserving exact Heaviside forward values and
-    exact ATan surrogate gradients for `U_t`, `theta_0`, `beta`, `rho`, and `gamma`.
+    - `hard_spikes=True`: Exact Heaviside forward + ATan surrogate backward (`Full-ALIF` / `LIF`).
+    - `hard_spikes=False`: Continuous non-spiking counterpart (`Continuous-Soft-ALIF`), removing
+      discrete Heaviside binarization while preserving identical leaky membrane & adaptation dynamics.
+    - `mask`: `[T, B, 1]` valid-token mask freezes states to 0 on padding tokens (critical for backward pass).
     """
     seq_len = currents.size(0)
     batch_size = currents.size(1)
@@ -119,16 +122,19 @@ def _alif_chunk_atan_jit(
     pi_half_alpha = 1.5707963267948966 * alpha
 
     for t in range(seq_len):
+        m_t = mask[t]
         theta_prev = theta_0 + gamma_eff * b
-        u = beta * u + currents[t] - theta_prev * s_prev
-        b = rho * b + s_prev
+        u = (beta * u + currents[t] - theta_prev * s_prev) * m_t
+        b = (rho * b + s_prev) * m_t
         theta_t = theta_0 + gamma_eff * b
-        margin = u - theta_t
+        margin = (u - theta_t) * m_t
 
-        # Exact Heaviside forward + exact ATan derivative in backward via STE
-        hard_s = (margin >= 0.0).to(currents.dtype)
         soft_s = 0.5 + (1.0 / 3.141592653589793) * torch.atan(pi_half_alpha * margin)
-        s = hard_s.detach() + (soft_s - soft_s.detach())
+        if hard_spikes:
+            hard_s = (margin >= 0.0).to(currents.dtype)
+            s = (hard_s.detach() + (soft_s - soft_s.detach())) * m_t
+        else:
+            s = soft_s * m_t
 
         spikes[t] = s
         membranes[t] = u
@@ -141,6 +147,7 @@ def _alif_chunk_atan_jit(
 @torch.jit.script
 def _alif_chunk_fast_sigmoid_jit(
     currents: torch.Tensor,
+    mask: torch.Tensor,
     beta: torch.Tensor,
     rho: torch.Tensor,
     theta_0: torch.Tensor,
@@ -149,8 +156,9 @@ def _alif_chunk_fast_sigmoid_jit(
     b_init: torch.Tensor,
     s_init: torch.Tensor,
     alpha: float,
+    hard_spikes: bool,
 ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    """TorchScript-compiled ALIF recurrence chunk with FastSigmoid STE surrogate."""
+    """TorchScript-compiled ALIF recurrence chunk with FastSigmoid STE (hard) or Continuous-Soft."""
     seq_len = currents.size(0)
     batch_size = currents.size(1)
     hidden = currents.size(2)
@@ -164,15 +172,19 @@ def _alif_chunk_fast_sigmoid_jit(
     s_prev = s_init
 
     for t in range(seq_len):
+        m_t = mask[t]
         theta_prev = theta_0 + gamma_eff * b
-        u = beta * u + currents[t] - theta_prev * s_prev
-        b = rho * b + s_prev
+        u = (beta * u + currents[t] - theta_prev * s_prev) * m_t
+        b = (rho * b + s_prev) * m_t
         theta_t = theta_0 + gamma_eff * b
-        margin = u - theta_t
+        margin = (u - theta_t) * m_t
 
-        hard_s = (margin >= 0.0).to(currents.dtype)
         soft_s = 0.5 * (1.0 + margin / (1.0 + alpha * torch.abs(margin)))
-        s = hard_s.detach() + (soft_s - soft_s.detach())
+        if hard_spikes:
+            hard_s = (margin >= 0.0).to(currents.dtype)
+            s = (hard_s.detach() + (soft_s - soft_s.detach())) * m_t
+        else:
+            s = soft_s * m_t
 
         spikes[t] = s
         membranes[t] = u
@@ -210,11 +222,14 @@ class UnidirectionalALIFLayer(nn.Module):
         chunk_threshold: int = 1024,
         parallel_chunks: bool = False,
         chunk_overlap: int = 16,
+        spike_mode: str = "hard",
         use_jit: bool = True,
     ) -> None:
         super().__init__()
         if surrogate_type not in ("atan", "fast_sigmoid"):
             raise ValueError(f"Unsupported surrogate_type '{surrogate_type}'.")
+        if spike_mode not in ("hard", "continuous_soft", "state_reset"):
+            raise ValueError(f"Unsupported spike_mode '{spike_mode}'. Use 'hard', 'continuous_soft', or 'state_reset'.")
 
         self.input_size = input_size
         self.hidden_size = hidden_size
@@ -225,6 +240,7 @@ class UnidirectionalALIFLayer(nn.Module):
         self.chunk_threshold = int(chunk_threshold)
         self.parallel_chunks = bool(parallel_chunks)
         self.chunk_overlap = max(0, int(chunk_overlap))
+        self.spike_mode = str(spike_mode)
         self.use_jit = bool(use_jit)
 
         # Guardrail §3.2: LayerNorm before synaptic current projection
@@ -260,11 +276,15 @@ class UnidirectionalALIFLayer(nn.Module):
     def get_effective_params(self) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         beta = torch.sigmoid(self.raw_beta.float()).view(1, -1)
         rho = torch.sigmoid(self.raw_rho.float()).view(1, -1)
-        theta_0 = self.theta_0.float().view(1, -1)
-        if self.static_threshold:
+        # Keep theta_0 strictly positive so soft-reset cannot flip into positive feedback
+        theta_0 = self.theta_0.float().clamp_min(1e-3).view(1, -1)
+        if self.static_threshold or self.spike_mode == "state_reset":
             gamma_eff = torch.zeros_like(theta_0)
         else:
             gamma_eff = (self.gamma.float().abs() * self.gamma_scale.float()).view(1, -1)
+        if self.spike_mode == "state_reset":
+            beta = torch.zeros_like(beta)
+            rho = torch.zeros_like(rho)
         return beta, rho, theta_0, gamma_eff
 
     def forward(
@@ -294,23 +314,35 @@ class UnidirectionalALIFLayer(nn.Module):
             if attention_mask is not None:
                 mask_f = attention_mask.float().unsqueeze(-1)  # [B, L, 1]
                 currents = currents * mask_f
+            else:
+                mask_f = torch.ones((bsz, seq_len, 1), dtype=torch.float32, device=x.device)
 
-            # Overlapping Parallel-Chunk ALIF: folds chunks into batch dim with `chunk_overlap`
-            # warm-up prefix tokens from the preceding chunk so membrane & adaptive refractory
-            # states carry smoothly across chunk boundaries (>93% continuity at W=16, rho=0.85)
-            # while launching only (chunk_size + chunk_overlap) GPU steps instead of seq_len.
-            if self.parallel_chunks and self.chunk_size > 0 and seq_len > self.chunk_size:
+            hard_spikes = self.spike_mode != "continuous_soft"
+
+            # Fast O(1) memoryless state-reset control: beta=0, rho=0, U_t = I_t, s_t = H(I_t - theta_0)
+            if self.spike_mode == "state_reset":
+                _, _, theta_0, _ = self.get_effective_params()
+                membranes = currents * mask_f
+                margins = (membranes - theta_0.unsqueeze(0)) * mask_f
+                spikes = _surrogate_spike(margins, self.surrogate_type, self.surrogate_alpha) * mask_f
+            elif self.parallel_chunks and self.chunk_size > 0 and seq_len > self.chunk_size:
                 c_size = self.chunk_size
                 w_ov = min(self.chunk_overlap, c_size)
                 pad_right = (c_size - (seq_len % c_size)) % c_size
                 currents_p = torch.nn.functional.pad(currents, (0, 0, w_ov, pad_right))
+                mask_p = torch.nn.functional.pad(mask_f, (0, 0, w_ov, pad_right))
                 n_chunks = (seq_len + pad_right) // c_size
-                # unfold(dim=1, size=w_ov+c_size, step=c_size) -> [B, n_chunks, H, w_ov + c_size]
                 windows = currents_p.unfold(dimension=1, size=w_ov + c_size, step=c_size)
+                m_windows = mask_p.unfold(dimension=1, size=w_ov + c_size, step=c_size)
                 c_par = (
                     windows.permute(3, 0, 1, 2)
                     .contiguous()
                     .view(w_ov + c_size, bsz * n_chunks, self.hidden_size)
+                )
+                m_par = (
+                    m_windows.permute(3, 0, 1, 2)
+                    .contiguous()
+                    .view(w_ov + c_size, bsz * n_chunks, 1)
                 )
                 beta, rho, theta_0, gamma_eff = self.get_effective_params()
                 u_init = torch.zeros((bsz * n_chunks, self.hidden_size), dtype=torch.float32, device=x.device)
@@ -319,11 +351,11 @@ class UnidirectionalALIFLayer(nn.Module):
 
                 if self.surrogate_type == "atan":
                     s_p, u_p, m_p, _, _, _ = _alif_chunk_atan_jit(
-                        c_par, beta, rho, theta_0, gamma_eff, u_init, b_init, s_init, self.surrogate_alpha
+                        c_par, m_par, beta, rho, theta_0, gamma_eff, u_init, b_init, s_init, self.surrogate_alpha, hard_spikes
                     )
                 else:
                     s_p, u_p, m_p, _, _, _ = _alif_chunk_fast_sigmoid_jit(
-                        c_par, beta, rho, theta_0, gamma_eff, u_init, b_init, s_init, self.surrogate_alpha
+                        c_par, m_par, beta, rho, theta_0, gamma_eff, u_init, b_init, s_init, self.surrogate_alpha, hard_spikes
                     )
 
                 # Discard the W warm-up prefix steps and stitch chunks back to [B, seq_len, H]
@@ -351,6 +383,7 @@ class UnidirectionalALIFLayer(nn.Module):
             else:
                 # Time-major `[L, B, H]` for sequential / carried-state chunked recurrence
                 currents_t = currents.transpose(0, 1).contiguous()
+                mask_t = mask_f.transpose(0, 1).contiguous()  # [L, B, 1]
                 beta, rho, theta_0, gamma_eff = self.get_effective_params()
 
                 u_state = torch.zeros((bsz, self.hidden_size), dtype=torch.float32, device=x.device)
@@ -367,27 +400,35 @@ class UnidirectionalALIFLayer(nn.Module):
                 for start in range(0, seq_len, step_size):
                     end = min(seq_len, start + step_size)
                     c_chunk = currents_t[start:end]
+                    m_chunk = mask_t[start:end]
 
                     if self.use_jit:
                         if self.surrogate_type == "atan":
                             s_c, u_c, m_c, u_state, b_state, s_state = _alif_chunk_atan_jit(
-                                c_chunk, beta, rho, theta_0, gamma_eff,
-                                u_state, b_state, s_state, self.surrogate_alpha,
+                                c_chunk, m_chunk, beta, rho, theta_0, gamma_eff,
+                                u_state, b_state, s_state, self.surrogate_alpha, hard_spikes,
                             )
                         else:
                             s_c, u_c, m_c, u_state, b_state, s_state = _alif_chunk_fast_sigmoid_jit(
-                                c_chunk, beta, rho, theta_0, gamma_eff,
-                                u_state, b_state, s_state, self.surrogate_alpha,
+                                c_chunk, m_chunk, beta, rho, theta_0, gamma_eff,
+                                u_state, b_state, s_state, self.surrogate_alpha, hard_spikes,
                             )
                     else:
                         s_list, u_list, m_list = [], [], []
                         for t in range(c_chunk.size(0)):
+                            mt = m_chunk[t]
                             theta_prev = theta_0 + gamma_eff * b_state
-                            u_state = beta * u_state + c_chunk[t] - theta_prev * s_state
-                            b_state = rho * b_state + s_state
+                            u_state = (beta * u_state + c_chunk[t] - theta_prev * s_state) * mt
+                            b_state = (rho * b_state + s_state) * mt
                             theta_t = theta_0 + gamma_eff * b_state
-                            margin = u_state - theta_t
-                            s_state = _surrogate_spike(margin, self.surrogate_type, self.surrogate_alpha)
+                            margin = (u_state - theta_t) * mt
+                            if hard_spikes:
+                                s_state = _surrogate_spike(margin, self.surrogate_type, self.surrogate_alpha) * mt
+                            else:
+                                if self.surrogate_type == "atan":
+                                    s_state = (0.5 + (1.0 / math.pi) * torch.atan(0.5 * math.pi * self.surrogate_alpha * margin)) * mt
+                                else:
+                                    s_state = (0.5 * (1.0 + margin / (1.0 + self.surrogate_alpha * margin.abs()))) * mt
                             s_list.append(s_state)
                             u_list.append(u_state)
                             m_list.append(margin)
@@ -435,6 +476,7 @@ class BidirectionalALIFLayer(nn.Module):
         chunk_threshold: int = 1024,
         parallel_chunks: bool = False,
         chunk_overlap: int = 16,
+        spike_mode: str = "hard",
         use_jit: bool = True,
     ) -> None:
         super().__init__()
@@ -455,6 +497,7 @@ class BidirectionalALIFLayer(nn.Module):
             chunk_threshold=chunk_threshold,
             parallel_chunks=parallel_chunks,
             chunk_overlap=chunk_overlap,
+            spike_mode=spike_mode,
             use_jit=use_jit,
         )
         self.fwd_alif = UnidirectionalALIFLayer(**kwargs)

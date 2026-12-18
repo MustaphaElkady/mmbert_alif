@@ -72,13 +72,19 @@ class MultiTimescaleALIFCore(nn.Module):
         chunk_size: int = 256,
         chunk_threshold: int = 1024,
         dropout: float = 0.1,
+        spike_mode: str = "hard",
+        readout_mode: str = "both",
         use_jit: bool = True,
     ) -> None:
         super().__init__()
+        if readout_mode not in ("both", "spikes_only"):
+            raise ValueError(f"Unsupported readout_mode '{readout_mode}'. Use 'both' or 'spikes_only'.")
         self.input_dim = input_dim
         self.branch_hidden_dim = branch_hidden_dim
         self.fused_dim = fused_dim
         self.static_threshold = static_threshold
+        self.spike_mode = str(spike_mode)
+        self.readout_mode = str(readout_mode)
 
         # 1. Fast Bidirectional ALIF branch (short inner entities / clitic boundaries)
         self.fast_branch = BidirectionalALIFLayer(
@@ -93,6 +99,7 @@ class MultiTimescaleALIFCore(nn.Module):
             surrogate_alpha=surrogate_alpha,
             chunk_size=chunk_size,
             chunk_threshold=chunk_threshold,
+            spike_mode=spike_mode,
             use_jit=use_jit,
         )
 
@@ -117,6 +124,7 @@ class MultiTimescaleALIFCore(nn.Module):
             surrogate_alpha=surrogate_alpha,
             chunk_size=chunk_size,
             chunk_threshold=chunk_threshold,
+            spike_mode=spike_mode,
             use_jit=use_jit,
         )
 
@@ -160,8 +168,12 @@ class MultiTimescaleALIFCore(nn.Module):
         u_slow = slow_out["membranes"]   # [B, N, 2H]
         m_slow = slow_out["margins"]     # [B, N, 2H]
 
-        # Guardrail §3.3: Fuse BOTH binary spikes and sub-threshold membrane potentials
-        fused_in = torch.cat([s_fast, u_fast, s_slow, u_slow], dim=-1)  # [B, N, 8H]
+        # Guardrail §3.3: Fuse BOTH binary spikes and sub-threshold membrane potentials.
+        # In `spikes_only` falsification mode, zero out continuous membranes while keeping exact param count.
+        if self.readout_mode == "spikes_only":
+            fused_in = torch.cat([s_fast, torch.zeros_like(u_fast), s_slow, torch.zeros_like(u_slow)], dim=-1)
+        else:
+            fused_in = torch.cat([s_fast, u_fast, s_slow, u_slow], dim=-1)  # [B, N, 8H]
         fused = self.fusion_proj(self.fusion_norm(fused_in))            # [B, N, fused_dim]
 
         return {
@@ -195,6 +207,8 @@ class MultiTimescaleALIFNERHead(nn.Module):
         dropout: float = 0.1,
         pos_weight: float = 2.0,
         focal_gamma: float = 1.0,
+        spike_mode: str = "hard",
+        readout_mode: str = "both",
         use_jit: bool = True,
     ) -> None:
         super().__init__()
@@ -211,6 +225,8 @@ class MultiTimescaleALIFNERHead(nn.Module):
             surrogate_alpha=surrogate_alpha,
             chunk_size=chunk_size,
             dropout=dropout,
+            spike_mode=spike_mode,
+            readout_mode=readout_mode,
             use_jit=use_jit,
         )
         self.classifier = nn.Linear(fused_dim, num_labels)
@@ -286,6 +302,8 @@ class MultiTimescaleALIFQAHead(nn.Module):
         no_ans_loss_weight: float = 1.0,
         no_ans_pos_weight: float = 1.0,
         use_jit: bool = True,
+        spike_mode: str = "hard",
+        readout_mode: str = "both",
     ) -> None:
         super().__init__()
         self.no_ans_loss_weight = float(no_ans_loss_weight)
@@ -300,6 +318,8 @@ class MultiTimescaleALIFQAHead(nn.Module):
             chunk_size=chunk_size,
             dropout=dropout,
             use_jit=use_jit,
+            spike_mode=spike_mode,
+            readout_mode=readout_mode,
         )
         # Span evidence accumulator over fused + slow membrane readout
         self.qa_outputs = nn.Linear(fused_dim, 2)

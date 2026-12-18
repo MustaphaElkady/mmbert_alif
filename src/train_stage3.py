@@ -230,6 +230,20 @@ def parse_stage3_args() -> argparse.Namespace:
         default=False,
         help="Evaluate Epoch-0 zero-shot metrics on validation before Step 1 (useful with --init_from_dense).",
     )
+    parser.add_argument(
+        "--alif_spike_mode",
+        type=str,
+        choices=["hard", "continuous_soft", "state_reset"],
+        default="hard",
+        help="Decisive SNN falsification mode for Bi-ALIF/Bi-LIF router: hard, continuous_soft, or state_reset.",
+    )
+    parser.add_argument(
+        "--alif_readout_mode",
+        type=str,
+        choices=["both", "spikes_only"],
+        default="both",
+        help="Decisive readout ablation for Bi-ALIF/Bi-LIF router: both (spikes + margins) vs spikes_only (margins zeroed).",
+    )
     parser.add_argument("--dry_run", action="store_true")
     parser.add_argument("--tiny_dummy_model", action="store_true")
     return parser.parse_args()
@@ -391,6 +405,8 @@ def run_stage3_training(args: argparse.Namespace) -> Dict[str, Any]:
         lambda_rate = args.lambda_rate if args.lambda_rate is not None else float(rt_cfg.get("lambda_rate", 0.5))
         routing_mode = args.routing_mode or rt_cfg.get("routing_mode", "packed")
         upper_local_mask_mode = args.upper_local_mask_mode or rt_cfg.get("upper_local_mask_mode", "distance_based")
+        alif_spike_mode = getattr(args, "alif_spike_mode", "hard")
+        alif_readout_mode = getattr(args, "alif_readout_mode", "both")
         lambda_rate_warmup = bool(rt_cfg.get("lambda_rate_warmup", True))
         log_interval = int(rt_cfg.get("log_interval", 50))
 
@@ -461,6 +477,8 @@ def run_stage3_training(args: argparse.Namespace) -> Dict[str, Any]:
             chunk_size=int(rt_cfg.get("chunk_size", 256)),
             routing_mode=routing_mode,
             upper_local_mask_mode=upper_local_mask_mode,
+            spike_mode=alif_spike_mode,
+            readout_mode=alif_readout_mode,
         )
 
         # 2. Load Datasets & Task Head
@@ -902,6 +920,8 @@ def run_stage3_training(args: argparse.Namespace) -> Dict[str, Any]:
                 epoch_record = {
                     "epoch": epoch,
                     "router_type": router_type,
+                    "alif_spike_mode": alif_spike_mode,
+                    "alif_readout_mode": alif_readout_mode,
                     "head_type": head_type,
                     "target_tau": target_tau,
                     "init_from_dense": bool(init_from_dense),

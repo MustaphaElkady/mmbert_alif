@@ -212,14 +212,20 @@ class BiALIFTokenRouter(nn.Module):
         chunk_overlap: int = 16,
         target_tau: float = 0.6,
         lambda_rate: float = 0.5,
+        spike_mode: str = "hard",
+        readout_mode: str = "both",
         use_jit: bool = True,
     ) -> None:
         super().__init__()
+        if readout_mode not in ("both", "spikes_only"):
+            raise ValueError(f"Unsupported readout_mode '{readout_mode}'. Use 'both' or 'spikes_only'.")
         self.hidden_size = hidden_size
         self.router_hidden_dim = router_hidden_dim
         self.static_threshold = static_threshold
         self.target_tau = float(target_tau)
         self.lambda_rate = float(lambda_rate)
+        self.spike_mode = str(spike_mode)
+        self.readout_mode = str(readout_mode)
 
         self.bi_alif = BidirectionalALIFLayer(
             input_size=hidden_size,
@@ -234,6 +240,7 @@ class BiALIFTokenRouter(nn.Module):
             chunk_size=chunk_size,
             parallel_chunks=parallel_chunks,
             chunk_overlap=chunk_overlap,
+            spike_mode=spike_mode,
             use_jit=use_jit,
         )
 
@@ -262,8 +269,10 @@ class BiALIFTokenRouter(nn.Module):
         tau = float(self.target_tau if target_tau is None else target_tau)
         alif_out = self.bi_alif(hidden_states, attention_mask=attention_mask)
 
-        # Fuse spikes and adaptive margins (U_t - theta_t) into per-token routing score
-        router_feats = torch.cat([alif_out["spikes"], alif_out["margins"]], dim=-1)  # [B, N, 4H]
+        # Fuse spikes and adaptive margins (U_t - theta_t) into per-token routing score.
+        # In `spikes_only` falsification mode, zero out continuous margins while keeping exact param count.
+        margins_feat = torch.zeros_like(alif_out["margins"]) if self.readout_mode == "spikes_only" else alif_out["margins"]
+        router_feats = torch.cat([alif_out["spikes"], margins_feat], dim=-1)  # [B, N, 4H]
         scores = self.score_proj(self.score_norm(router_feats.float())).squeeze(-1)  # [B, N]
 
         sel = select_and_pack_tokens(

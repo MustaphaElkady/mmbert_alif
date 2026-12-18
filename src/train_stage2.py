@@ -82,7 +82,11 @@ from src.train_baseline import (
     setup_distributed,
     str2bool,
 )
-from src.utils.hf_checkpoint import upload_compact_checkpoint_to_hf
+from src.utils.hf_checkpoint import (
+    extract_compact_trainable_state,
+    load_compact_trainable_state,
+    upload_compact_checkpoint_to_hf,
+)
 
 logger = logging.getLogger("stage2_train")
 
@@ -117,6 +121,26 @@ def parse_stage2_args() -> argparse.Namespace:
     parser.add_argument("--chunk_size", type=int, default=None)
     parser.add_argument("--focal_gamma", type=float, default=None)
     parser.add_argument("--gamma_warmup", type=str2bool, default=True)
+    parser.add_argument(
+        "--alif_spike_mode",
+        type=str,
+        choices=["hard", "continuous_soft", "state_reset"],
+        default="hard",
+        help="Decisive SNN falsification mode: hard (binary spikes), continuous_soft (no Heaviside), or state_reset (no temporal memory).",
+    )
+    parser.add_argument(
+        "--alif_readout_mode",
+        type=str,
+        choices=["both", "spikes_only"],
+        default="both",
+        help="Decisive readout ablation: both (spikes + membranes) vs spikes_only (membranes zeroed).",
+    )
+    parser.add_argument(
+        "--eval_arabic_noise",
+        type=str2bool,
+        default=False,
+        help="If True on wojood_ner, evaluate best-epoch weights on Arabic orthographic noise p in {0.0, 0.05, 0.10, 0.20} and save robustness_noise.json.",
+    )
     parser.add_argument("--seed", type=int, default=None)
     parser.add_argument("--output_dir", type=str, default=None)
     parser.add_argument("--resume_from", type=str, default=None)
@@ -216,6 +240,9 @@ def run_stage2_training(args: argparse.Namespace) -> Dict[str, Any]:
         chunk_size = args.chunk_size or int(snn_cfg.get("chunk_size", 256))
         focal_gamma = args.focal_gamma if args.focal_gamma is not None else float(snn_cfg.get("focal_gamma", 1.0))
         gamma_warmup = args.gamma_warmup
+        alif_spike_mode = getattr(args, "alif_spike_mode", "hard")
+        alif_readout_mode = getattr(args, "alif_readout_mode", "both")
+        eval_arabic_noise = bool(getattr(args, "eval_arabic_noise", False))
         snn_log_interval = int(snn_cfg.get("snn_log_interval", 50))
 
         seed_everything(seed, rank=rank)
@@ -312,6 +339,8 @@ def run_stage2_training(args: argparse.Namespace) -> Dict[str, Any]:
                     dropout=dropout,
                     pos_weight=float(tr_cfg.get("pos_weight", 2.0)),
                     focal_gamma=focal_gamma,
+                    spike_mode=alif_spike_mode,
+                    readout_mode=alif_readout_mode,
                 )
                 model = MmBertStage2Model(backbone=backbone, head=head, task_type="ner")
             eval_metric_key = tr_cfg.get("eval_metric", "nested_micro_f1" if ner_mode == "nested" else "flat_micro_f1")
@@ -385,6 +414,8 @@ def run_stage2_training(args: argparse.Namespace) -> Dict[str, Any]:
                     dropout=dropout,
                     no_ans_loss_weight=float(tr_cfg.get("no_ans_loss_weight", 1.0)),
                     no_ans_pos_weight=no_ans_pos_weight,
+                    spike_mode=alif_spike_mode,
+                    readout_mode=alif_readout_mode,
                 )
                 head_info = {
                     "head_type": "linear",
@@ -402,6 +433,8 @@ def run_stage2_training(args: argparse.Namespace) -> Dict[str, Any]:
                     dropout=dropout,
                     no_ans_loss_weight=float(tr_cfg.get("no_ans_loss_weight", 1.0)),
                     no_ans_pos_weight=no_ans_pos_weight,
+                    spike_mode=alif_spike_mode,
+                    readout_mode=alif_readout_mode,
                 )
                 model = MmBertStage2Model(backbone=backbone, head=head, task_type="qa")
             eval_metric_key = tr_cfg.get("eval_metric", "f1")
@@ -494,6 +527,7 @@ def run_stage2_training(args: argparse.Namespace) -> Dict[str, Any]:
         max_dry_run_steps = 10
         final_metrics: Dict[str, Any] = {}
         raw_model_ref = model.module if isinstance(model, DDP) else model
+        best_compact_state: Optional[Dict[str, Any]] = None
 
         for epoch in range(start_epoch, epochs + 1):
             if train_sampler is not None:
@@ -637,10 +671,20 @@ def run_stage2_training(args: argparse.Namespace) -> Dict[str, Any]:
                 is_best = current_score >= best_metric
                 if is_best:
                     best_metric = current_score
+                    if eval_arabic_noise and task == "wojood_ner":
+                        best_compact_state = extract_compact_trainable_state(
+                            raw_model_ref,
+                            epoch=epoch,
+                            global_step=global_step,
+                            best_metric=best_metric,
+                            fp16_matrices=False,
+                        )
 
                 epoch_record = {
                     "epoch": epoch,
                     "head_type": head_type,
+                    "alif_spike_mode": alif_spike_mode,
+                    "alif_readout_mode": alif_readout_mode,
                     "global_step": global_step,
                     "train_loss": round(avg_train_loss, 6),
                     "epoch_time_sec": round(elapsed_sec, 2),
@@ -702,6 +746,93 @@ def run_stage2_training(args: argparse.Namespace) -> Dict[str, Any]:
 
             if is_distributed:
                 dist.barrier()
+
+        if is_main and eval_arabic_noise and task == "wojood_ner" and schema is not None:
+            from src.eval.arabic_robustness import perturb_wojood_examples
+
+            if best_compact_state is not None:
+                load_compact_trainable_state(
+                    raw_model_ref,
+                    best_compact_state,
+                    map_location=device,
+                    strict_trainable=False,
+                )
+            raw_model_ref.eval()
+            noise_levels = (0.0, 0.05, 0.10, 0.20)
+            noise_rows: List[Dict[str, Any]] = []
+            t_rob = time.perf_counter()
+            for p_noise in noise_levels:
+                p_ex = perturb_wojood_examples(val_ex, noise_prob=float(p_noise), seed=seed)
+                p_ds = WojoodDataset(
+                    p_ex,
+                    tokenizer,
+                    schema,
+                    max_length=max_length,
+                    label_all_tokens=bool(ds_cfg.get("label_all_tokens", False)),
+                )
+                p_loader = DataLoader(
+                    p_ds,
+                    batch_size=eval_batch_size,
+                    shuffle=False,
+                    num_workers=0,
+                    collate_fn=collate_fn,
+                )
+                p_metrics = evaluate_wojood_ner(
+                    raw_model_ref,
+                    p_loader,
+                    schema=schema,
+                    device=device,
+                    use_fp16=use_fp16,
+                    pred_threshold=float(tr_cfg.get("pred_threshold", 0.5)),
+                )
+                noise_rows.append({"noise_prob": float(p_noise), **p_metrics})
+
+            clean_f1 = float(noise_rows[0].get("nested_micro_f1", 0.0))
+            noisy20_f1 = float(noise_rows[-1].get("nested_micro_f1", 0.0))
+            inner20_f1 = float(noise_rows[-1].get("inner_nested_micro_f1", 0.0))
+            rob_payload = {
+                "head_type": head_type,
+                "alif_spike_mode": alif_spike_mode,
+                "alif_readout_mode": alif_readout_mode,
+                "seed": seed,
+                "best_clean_metric": round(best_metric, 6),
+                "drop_0_to_20": round(noisy20_f1 - clean_f1, 6),
+                "elapsed_sec": round(time.perf_counter() - t_rob, 2),
+                "results": noise_rows,
+            }
+            rob_path = output_dir / "robustness_noise.json"
+            with open(rob_path, "w", encoding="utf-8") as f:
+                json.dump(rob_payload, f, indent=2, ensure_ascii=False)
+            logger.info(
+                "Wojood Robustness [%s|%s|%s] (%.1fs): p=0.00 %.2f%% -> p=0.05 %.2f%% -> p=0.10 %.2f%% -> p=0.20 %.2f%% (drop %+.2f%%, inner@0.20=%.2f%%)",
+                head_type,
+                alif_spike_mode,
+                alif_readout_mode,
+                rob_payload["elapsed_sec"],
+                100.0 * float(noise_rows[0].get("nested_micro_f1", 0.0)),
+                100.0 * float(noise_rows[1].get("nested_micro_f1", 0.0)),
+                100.0 * float(noise_rows[2].get("nested_micro_f1", 0.0)),
+                100.0 * noisy20_f1,
+                100.0 * (noisy20_f1 - clean_f1),
+                100.0 * inner20_f1,
+            )
+            hf_backup_repo = getattr(args, "hf_backup_repo", None)
+            if hf_backup_repo:
+                try:
+                    import os
+                    from huggingface_hub import HfApi
+
+                    token = os.environ.get("HF_TOKEN")
+                    if token:
+                        HfApi(token=token).upload_file(
+                            path_or_fileobj=str(rob_path),
+                            path_in_repo=f"stage2/{output_dir.name}/robustness_noise.json",
+                            repo_id=hf_backup_repo,
+                            repo_type="model",
+                            commit_message=f"Add robustness_noise.json for {output_dir.name}",
+                        )
+                except Exception as exc:
+                    logger.warning("Failed uploading robustness_noise.json to HF (local file saved): %s", exc)
 
         return final_metrics
     finally:

@@ -163,6 +163,8 @@ class RoutedMmBertEncoder(nn.Module):
         chunk_overlap: int = 16,
         routing_mode: str = "packed",
         upper_local_mask_mode: str = "distance_based",
+        spike_mode: str = "hard",
+        readout_mode: str = "both",
         use_jit: bool = True,
     ) -> None:
         super().__init__()
@@ -199,6 +201,8 @@ class RoutedMmBertEncoder(nn.Module):
                 chunk_overlap=chunk_overlap,
                 target_tau=target_tau,
                 lambda_rate=lambda_rate,
+                spike_mode=spike_mode,
+                readout_mode=readout_mode,
                 use_jit=use_jit,
             )
             self.residual_bypass = ResidualBypassModule(hidden_size)
@@ -213,6 +217,8 @@ class RoutedMmBertEncoder(nn.Module):
                 chunk_overlap=chunk_overlap,
                 target_tau=target_tau,
                 lambda_rate=lambda_rate,
+                spike_mode=spike_mode,
+                readout_mode=readout_mode,
                 use_jit=use_jit,
             )
             self.residual_bypass = ResidualBypassModule(hidden_size)

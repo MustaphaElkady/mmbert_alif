@@ -418,3 +418,122 @@ def test_hpc_robustness_runner_dummy(tmp_path: Path):
     assert (tmp_path / "hpc_robustness_tydiqa.json").exists()
     assert len(res["tydiqa"]["models"]["dense_none"]["curve"]) == 2
     assert len(res["wojood"]["models"]["wojood_multi_alif"]["curve"]) == 2
+
+
+def test_decisive_snn_falsification_controls_and_math_audit(tmp_path: Path):
+    """Verify the 3 decisive SNN falsification modes + 3 math audit fixes."""
+    import argparse
+    import torch
+    from src.models.snn.alif_layers import (
+        BidirectionalALIFLayer,
+        FastSigmoidSurrogate,
+        UnidirectionalALIFLayer,
+    )
+    from src.models.snn.bialif_router import BiALIFTokenRouter
+    from src.models.heads.control_heads import build_stage2_ner_head, count_trainable_params
+    from src.train_stage2 import run_stage2_training
+
+    torch.manual_seed(0)
+    x = torch.randn(2, 12, 32, requires_grad=True)
+    attn = torch.ones(2, 12, dtype=torch.long)
+    attn[0, 8:] = 0  # trailing padding
+
+    # 1. FastSigmoid 0.5 derivative parity
+    z = torch.zeros(4, requires_grad=True)
+    FastSigmoidSurrogate.apply(z, 2.0).sum().backward()
+    assert torch.allclose(z.grad, torch.full_like(z, 0.5), atol=1e-6)
+
+    # 2. Strictly positive theta_0 clamp even if parameter pushed negative
+    layer_hard = UnidirectionalALIFLayer(32, 16, spike_mode="hard", use_jit=False)
+    with torch.no_grad():
+        layer_hard.theta_0.fill_(-5.0)
+    _, _, theta_eff, _ = layer_hard.get_effective_params()
+    assert float(theta_eff.min().item()) >= 1e-3 - 1e-6
+
+    # 3. Continuous-Soft-ALIF emits smooth non-binary activations in (0, 1) & backward padding is strictly zeroed
+    bi_soft = BidirectionalALIFLayer(32, 16, spike_mode="continuous_soft", use_jit=True)
+    out_soft = bi_soft(x, attention_mask=attn)
+    s_soft, u_soft, m_soft = out_soft["spikes"], out_soft["membranes"], out_soft["margins"]
+    s_valid = s_soft[0, :8]
+    assert ((s_valid > 0.0) & (s_valid < 1.0)).any(), "continuous_soft must emit non-binary values in (0, 1)"
+    assert torch.allclose(s_soft[0, 8:], torch.zeros_like(s_soft[0, 8:]), atol=1e-6)
+    assert torch.allclose(u_soft[0, 8:], torch.zeros_like(u_soft[0, 8:]), atol=1e-6)
+    assert torch.allclose(m_soft[0, 8:], torch.zeros_like(m_soft[0, 8:]), atol=1e-6)
+
+    # 4. State-Reset-ALIF has zero cross-token state carry-over
+    uni_reset = UnidirectionalALIFLayer(32, 16, spike_mode="state_reset", use_jit=False)
+    x1 = torch.randn(1, 10, 32)
+    x2 = x1.clone()
+    x2[0, 0, :] += 50.0  # massive perturbation at t=0
+    s1, u1, _ = uni_reset(x1)
+    s2, u2, _ = uni_reset(x2)
+    assert torch.allclose(u1[0, 5], u2[0, 5], atol=1e-6), "state_reset must have zero temporal carry-over"
+    assert torch.allclose(s1[0, 5], s2[0, 5], atol=1e-6)
+
+    # 5. Exact parameter parity across all 4 falsification variants on NER head & BiALIF router
+    ner_hard, _ = build_stage2_ner_head("multi_alif", 64, 10, branch_hidden_dim=16, fused_dim=32, spike_mode="hard", readout_mode="both")
+    ner_soft, _ = build_stage2_ner_head("multi_alif", 64, 10, branch_hidden_dim=16, fused_dim=32, spike_mode="continuous_soft", readout_mode="both")
+    ner_spk, _ = build_stage2_ner_head("multi_alif", 64, 10, branch_hidden_dim=16, fused_dim=32, spike_mode="hard", readout_mode="spikes_only")
+    ner_rst, _ = build_stage2_ner_head("multi_alif", 64, 10, branch_hidden_dim=16, fused_dim=32, spike_mode="state_reset", readout_mode="both")
+    p_ref = count_trainable_params(ner_hard)
+    assert count_trainable_params(ner_soft) == p_ref
+    assert count_trainable_params(ner_spk) == p_ref
+    assert count_trainable_params(ner_rst) == p_ref
+
+    rt_hard = BiALIFTokenRouter(64, 16, spike_mode="hard", readout_mode="both")
+    rt_soft = BiALIFTokenRouter(64, 16, spike_mode="continuous_soft", readout_mode="both")
+    rt_spk = BiALIFTokenRouter(64, 16, spike_mode="hard", readout_mode="spikes_only")
+    rt_rst = BiALIFTokenRouter(64, 16, spike_mode="state_reset", readout_mode="both")
+    pr_ref = sum(p.numel() for p in rt_hard.parameters())
+    assert sum(p.numel() for p in rt_soft.parameters()) == pr_ref
+    assert sum(p.numel() for p in rt_spk.parameters()) == pr_ref
+    assert sum(p.numel() for p in rt_rst.parameters()) == pr_ref
+
+    # Verify gradients flow cleanly in spikes_only router mode
+    h_in = torch.randn(2, 12, 64, requires_grad=True)
+    prot = torch.zeros(2, 12, dtype=torch.long)
+    prot[:, 0] = 1
+    r_out = rt_spk(h_in, attn, protected_mask=prot)
+    (r_out["scores"].sum() + r_out["rate_loss"]).backward()
+    assert h_in.grad is not None and torch.isfinite(h_in.grad).all()
+
+    # 6. End-to-end Stage 2 dry-run with continuous_soft + eval_arabic_noise=True writes robustness_noise.json
+    out_dir = tmp_path / "stage2_falsify_dry"
+    args = argparse.Namespace(
+        task="wojood_ner",
+        head_type="multi_alif",
+        config=None,
+        snn_config="configs/stage2_alif.yaml",
+        hardware_config="configs/kaggle_t4x2.yaml",
+        model_name_or_path=None,
+        attn_implementation="sdpa",
+        freeze_embeddings=True,
+        gradient_checkpointing=False,
+        fp16=False,
+        ner_mode="nested",
+        max_length=64,
+        epochs=1,
+        batch_size=2,
+        grad_accum=1,
+        lr=2e-5,
+        head_lr=2e-4,
+        branch_hidden_dim=16,
+        fused_dim=32,
+        surrogate_type="atan",
+        surrogate_alpha=2.0,
+        chunk_size=32,
+        focal_gamma=1.0,
+        gamma_warmup=True,
+        alif_spike_mode="continuous_soft",
+        alif_readout_mode="both",
+        eval_arabic_noise=True,
+        seed=42,
+        output_dir=str(out_dir),
+        resume_from=None,
+        save_checkpoints=False,
+        hf_backup_repo=None,
+        dry_run=True,
+        tiny_dummy_model=True,
+    )
+    run_stage2_training(args)
+    assert (out_dir / "robustness_noise.json").exists()
