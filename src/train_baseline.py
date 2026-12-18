@@ -312,6 +312,12 @@ def evaluate_extractive_qa(
     # Aggregate best chunk prediction per example_id
     best_per_example: Dict[str, Dict[str, Any]] = {}
 
+    import inspect
+
+    raw_eval_m = model.module if isinstance(model, DDP) else model
+    fwd_sig = inspect.signature(raw_eval_m.forward)
+    accepts_protected_mask = "protected_mask" in fwd_sig.parameters
+
     for batch in dataloader:
         input_ids = batch["input_ids"].to(device, non_blocking=True)
         attention_mask = batch["attention_mask"].to(device, non_blocking=True)
@@ -319,14 +325,18 @@ def evaluate_extractive_qa(
         end_positions = batch["end_positions"].to(device, non_blocking=True)
         is_impossible = batch["is_impossible"].to(device, non_blocking=True)
 
+        fwd_kwargs: Dict[str, Any] = {
+            "input_ids": input_ids,
+            "attention_mask": attention_mask,
+            "start_positions": start_positions,
+            "end_positions": end_positions,
+            "is_impossible": is_impossible,
+        }
+        if accepts_protected_mask and "protected_mask" in batch:
+            fwd_kwargs["protected_mask"] = batch["protected_mask"].to(device, non_blocking=True)
+
         with get_amp_autocast(device, use_fp16):
-            outputs = model(
-                input_ids=input_ids,
-                attention_mask=attention_mask,
-                start_positions=start_positions,
-                end_positions=end_positions,
-                is_impossible=is_impossible,
-            )
+            outputs = model(**fwd_kwargs)
 
         if outputs["loss"] is not None:
             total_loss += float(outputs["loss"].item())

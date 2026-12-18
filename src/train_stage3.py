@@ -155,9 +155,16 @@ class _LinearQAHeadAdapter(nn.Module):
         loss, span_loss, no_ans_loss = None, None, None
         if start_positions is not None and end_positions is not None:
             seq_len = start_logits.size(1)
+            s_for_loss = start_logits.float()
+            e_for_loss = end_logits.float()
+            if attention_mask is not None:
+                valid_ce = attention_mask.bool().clone()
+                valid_ce[:, 0] = True
+                s_for_loss = s_for_loss.masked_fill(~valid_ce, -1e4)
+                e_for_loss = e_for_loss.masked_fill(~valid_ce, -1e4)
             span_loss = 0.5 * (
-                F.cross_entropy(start_logits.float(), start_positions.clamp(0, seq_len - 1))
-                + F.cross_entropy(end_logits.float(), end_positions.clamp(0, seq_len - 1))
+                F.cross_entropy(s_for_loss, start_positions.clamp(0, seq_len - 1))
+                + F.cross_entropy(e_for_loss, end_positions.clamp(0, seq_len - 1))
             )
             loss = span_loss
             if is_impossible is not None:
@@ -233,9 +240,9 @@ def parse_stage3_args() -> argparse.Namespace:
     parser.add_argument(
         "--alif_spike_mode",
         type=str,
-        choices=["hard", "continuous_soft", "state_reset"],
+        choices=["hard", "continuous_soft", "hard_reset", "soft_reset", "state_reset"],
         default="hard",
-        help="Decisive SNN falsification mode for Bi-ALIF/Bi-LIF router: hard, continuous_soft, or state_reset.",
+        help="Decisive SNN falsification mode for Bi-ALIF/Bi-LIF router: hard, continuous_soft, hard_reset, soft_reset, or state_reset.",
     )
     parser.add_argument(
         "--alif_readout_mode",

@@ -115,13 +115,25 @@ class DualGRUCore(nn.Module):
         attention_mask: Optional[torch.Tensor] = None,
     ) -> Dict[str, torch.Tensor]:
         x = self.input_norm(hidden_states)
-        h_fast, _ = self.fast_gru(x)  # [B, N, 2*H]
-        h_slow, _ = self.slow_gru(x)  # [B, N, 2*H]
-
         if attention_mask is not None:
+            lengths = attention_mask.long().sum(dim=1).clamp_min(1).cpu()
+            packed = nn.utils.rnn.pack_padded_sequence(
+                x, lengths, batch_first=True, enforce_sorted=False
+            )
+            f_packed, _ = self.fast_gru(packed)
+            s_packed, _ = self.slow_gru(packed)
+            h_fast, _ = nn.utils.rnn.pad_packed_sequence(
+                f_packed, batch_first=True, total_length=x.size(1)
+            )
+            h_slow, _ = nn.utils.rnn.pad_packed_sequence(
+                s_packed, batch_first=True, total_length=x.size(1)
+            )
             mask_f = attention_mask.to(h_fast.dtype).unsqueeze(-1)
             h_fast = h_fast * mask_f
             h_slow = h_slow * mask_f
+        else:
+            h_fast, _ = self.fast_gru(x)  # [B, N, 2*H]
+            h_slow, _ = self.slow_gru(x)  # [B, N, 2*H]
 
         fused = self.fusion_proj(self.fusion_norm(torch.cat([h_fast, h_slow], dim=-1)))
         return {
@@ -263,9 +275,16 @@ class DualGRUQAHead(nn.Module):
             seq_len = start_logits.size(1)
             s_pos = start_positions.clamp(0, seq_len - 1)
             e_pos = end_positions.clamp(0, seq_len - 1)
+            s_for_loss = start_logits.float()
+            e_for_loss = end_logits.float()
+            if attention_mask is not None:
+                valid_ce = attention_mask.bool().clone()
+                valid_ce[:, 0] = True
+                s_for_loss = s_for_loss.masked_fill(~valid_ce, -1e4)
+                e_for_loss = e_for_loss.masked_fill(~valid_ce, -1e4)
             span_loss = 0.5 * (
-                F.cross_entropy(start_logits.float(), s_pos)
-                + F.cross_entropy(end_logits.float(), e_pos)
+                F.cross_entropy(s_for_loss, s_pos)
+                + F.cross_entropy(e_for_loss, e_pos)
             )
             loss = span_loss
             if is_impossible is not None:
@@ -539,3 +558,509 @@ class MmBertStage2Model(nn.Module):
         head_out = self.head(hidden_states=hidden_states, attention_mask=attention_mask, **kwargs)
         head_out["last_hidden_state"] = hidden_states
         return head_out
+
+
+def _compute_ner_loss(
+    logits: torch.Tensor,
+    labels: Optional[torch.Tensor],
+    loss_mask: Optional[torch.Tensor],
+    ner_mode: str,
+    num_labels: int,
+    pos_weight_tensor: torch.Tensor,
+    focal_gamma: float,
+) -> Optional[torch.Tensor]:
+    if labels is None:
+        return None
+    if ner_mode == "nested":
+        pw = pos_weight_tensor.to(device=logits.device, dtype=torch.float32)
+        elem_loss = binary_focal_loss_with_logits(
+            logits, labels, pos_weight=pw, focal_gamma=focal_gamma
+        )
+        if loss_mask is not None:
+            mask = loss_mask.float().unsqueeze(-1)
+            denom = mask.sum().clamp_min(1.0) * num_labels
+            return (elem_loss * mask).sum() / denom
+        return elem_loss.mean()
+    return F.cross_entropy(
+        logits.float().view(-1, num_labels),
+        labels.long().view(-1),
+        ignore_index=-100,
+    )
+
+
+class LinearFocalNERHead(nn.Module):
+    """Compact linear NER head trained with the exact same Focal BCE loss as Stage 2 heads."""
+
+    def __init__(
+        self,
+        input_dim: int,
+        num_labels: int,
+        ner_mode: str = "nested",
+        dropout: float = 0.1,
+        pos_weight: float = 2.0,
+        focal_gamma: float = 1.0,
+    ) -> None:
+        super().__init__()
+        self.ner_mode = ner_mode
+        self.num_labels = num_labels
+        self.focal_gamma = float(focal_gamma)
+        self.dropout = nn.Dropout(dropout)
+        self.classifier = nn.Linear(input_dim, num_labels)
+        self.register_buffer(
+            "pos_weight_tensor",
+            torch.full((num_labels,), float(pos_weight), dtype=torch.float32),
+            persistent=False,
+        )
+
+    def forward(
+        self,
+        hidden_states: torch.Tensor,
+        attention_mask: Optional[torch.Tensor] = None,
+        labels: Optional[torch.Tensor] = None,
+        loss_mask: Optional[torch.Tensor] = None,
+    ) -> Dict[str, Any]:
+        logits = self.classifier(self.dropout(hidden_states))
+        loss = _compute_ner_loss(
+            logits, labels, loss_mask, self.ner_mode, self.num_labels, self.pos_weight_tensor, self.focal_gamma
+        )
+        return {"loss": loss, "logits": logits}
+
+
+def find_matched_mlp_ner_hidden_dim(target_params: int, input_dim: int, fused_dim: int, num_labels: int) -> int:
+    best_h, best_diff = 64, float("inf")
+    for h in range(32, 4096):
+        # LN(D) + Lin(D,h) + LN(h) + Lin(h,fused) + LN(fused) + Lin(fused,C)
+        total = (
+            (2 * input_dim)
+            + (input_dim * h + h)
+            + (2 * h)
+            + (h * fused_dim + fused_dim)
+            + (2 * fused_dim)
+            + (fused_dim * num_labels + num_labels)
+        )
+        diff = abs(total - target_params)
+        if diff < best_diff:
+            best_diff, best_h = diff, h
+        if total > target_params * 1.15:
+            break
+    return best_h
+
+
+class MatchedMLPNERHead(nn.Module):
+    """Parameter-matched token-wise MLP control (zero cross-token memory, identical Focal BCE)."""
+
+    def __init__(
+        self,
+        input_dim: int,
+        num_labels: int,
+        ner_mode: str = "nested",
+        mlp_hidden_dim: int = 1152,
+        fused_dim: int = 384,
+        dropout: float = 0.1,
+        pos_weight: float = 2.0,
+        focal_gamma: float = 1.0,
+    ) -> None:
+        super().__init__()
+        self.ner_mode = ner_mode
+        self.num_labels = num_labels
+        self.focal_gamma = float(focal_gamma)
+        self.net = nn.Sequential(
+            nn.LayerNorm(input_dim),
+            nn.Linear(input_dim, mlp_hidden_dim),
+            nn.GELU(),
+            nn.Dropout(dropout),
+            nn.LayerNorm(mlp_hidden_dim),
+            nn.Linear(mlp_hidden_dim, fused_dim),
+            nn.GELU(),
+            nn.Dropout(dropout),
+            nn.LayerNorm(fused_dim),
+        )
+        self.classifier = nn.Linear(fused_dim, num_labels)
+        self.register_buffer(
+            "pos_weight_tensor",
+            torch.full((num_labels,), float(pos_weight), dtype=torch.float32),
+            persistent=False,
+        )
+
+    def forward(
+        self,
+        hidden_states: torch.Tensor,
+        attention_mask: Optional[torch.Tensor] = None,
+        labels: Optional[torch.Tensor] = None,
+        loss_mask: Optional[torch.Tensor] = None,
+    ) -> Dict[str, Any]:
+        fused = self.net(hidden_states)
+        if attention_mask is not None:
+            fused = fused * attention_mask.to(fused.dtype).unsqueeze(-1)
+        logits = self.classifier(fused)
+        loss = _compute_ner_loss(
+            logits, labels, loss_mask, self.ner_mode, self.num_labels, self.pos_weight_tensor, self.focal_gamma
+        )
+        return {"loss": loss, "logits": logits}
+
+
+def find_matched_lstm_hidden_dim(target_params: int, input_dim: int, fused_dim: int, num_labels: int) -> int:
+    best_h, best_diff = 32, float("inf")
+    for h in range(16, 513):
+        # 2 bidirectional 1-layer LSTMs: each has 2 directions * 4 gates * (D*h + h*h + 2h)
+        lstm_p = 2 * 2 * (4 * h * input_dim + 4 * h * h + 8 * h)
+        norm_in = 2 * input_dim
+        fusion_norm = 2 * (4 * h)
+        fusion_proj = (4 * h * fused_dim + fused_dim) + 2 * fused_dim
+        task_p = fused_dim * num_labels + num_labels
+        total = lstm_p + norm_in + fusion_norm + fusion_proj + task_p
+        diff = abs(total - target_params)
+        if diff < best_diff:
+            best_diff, best_h = diff, h
+        if total > target_params * 1.15:
+            break
+    return best_h
+
+
+class DualLSTMNERHead(nn.Module):
+    """Parameter-matched bidirectional Dual-LSTM control with exact pack_padded_sequence invariance."""
+
+    def __init__(
+        self,
+        input_dim: int,
+        num_labels: int,
+        ner_mode: str = "nested",
+        lstm_hidden_dim: int = 84,
+        fused_dim: int = 384,
+        dropout: float = 0.1,
+        pos_weight: float = 2.0,
+        focal_gamma: float = 1.0,
+    ) -> None:
+        super().__init__()
+        self.ner_mode = ner_mode
+        self.num_labels = num_labels
+        self.focal_gamma = float(focal_gamma)
+        self.input_norm = nn.LayerNorm(input_dim)
+        self.fast_lstm = nn.LSTM(input_dim, lstm_hidden_dim, num_layers=1, batch_first=True, bidirectional=True)
+        self.slow_lstm = nn.LSTM(input_dim, lstm_hidden_dim, num_layers=1, batch_first=True, bidirectional=True)
+        concat_dim = 4 * lstm_hidden_dim
+        self.fusion_norm = nn.LayerNorm(concat_dim)
+        self.fusion_proj = nn.Sequential(
+            nn.Linear(concat_dim, fused_dim),
+            nn.GELU(),
+            nn.Dropout(dropout),
+            nn.LayerNorm(fused_dim),
+        )
+        self.classifier = nn.Linear(fused_dim, num_labels)
+        self.register_buffer(
+            "pos_weight_tensor",
+            torch.full((num_labels,), float(pos_weight), dtype=torch.float32),
+            persistent=False,
+        )
+
+    def forward(
+        self,
+        hidden_states: torch.Tensor,
+        attention_mask: Optional[torch.Tensor] = None,
+        labels: Optional[torch.Tensor] = None,
+        loss_mask: Optional[torch.Tensor] = None,
+    ) -> Dict[str, Any]:
+        x = self.input_norm(hidden_states)
+        if attention_mask is not None:
+            lengths = attention_mask.long().sum(dim=1).clamp_min(1).cpu()
+            packed = nn.utils.rnn.pack_padded_sequence(x, lengths, batch_first=True, enforce_sorted=False)
+            f_out, _ = self.fast_lstm(packed)
+            s_out, _ = self.slow_lstm(packed)
+            h_fast, _ = nn.utils.rnn.pad_packed_sequence(f_out, batch_first=True, total_length=x.size(1))
+            h_slow, _ = nn.utils.rnn.pad_packed_sequence(s_out, batch_first=True, total_length=x.size(1))
+            mask_f = attention_mask.to(h_fast.dtype).unsqueeze(-1)
+            h_fast = h_fast * mask_f
+            h_slow = h_slow * mask_f
+        else:
+            h_fast, _ = self.fast_lstm(x)
+            h_slow, _ = self.slow_lstm(x)
+        fused = self.fusion_proj(self.fusion_norm(torch.cat([h_fast, h_slow], dim=-1)))
+        logits = self.classifier(fused)
+        loss = _compute_ner_loss(
+            logits, labels, loss_mask, self.ner_mode, self.num_labels, self.pos_weight_tensor, self.focal_gamma
+        )
+        return {"loss": loss, "logits": logits}
+
+
+def find_matched_self_attn_dim(target_params: int, input_dim: int, fused_dim: int, num_labels: int, num_heads: int = 8) -> int:
+    best_d, best_diff = max(num_heads, 64), float("inf")
+    for d in range(num_heads, 1025, num_heads):
+        # input_proj: LN(D) + Lin(D, d)
+        # MHA(d): 4 * (d*d + d) + LN(d)
+        # FFN(d -> 2d -> d): LN(d) + (d*2d + 2d) + (2d*d + d)
+        # out_proj: LN(d) + Lin(d, fused) + LN(fused) + Lin(fused, C)
+        total = (
+            (2 * input_dim) + (input_dim * d + d)
+            + (2 * d) + 4 * (d * d + d)
+            + (2 * d) + (2 * d * d + 2 * d) + (2 * d * d + d)
+            + (2 * d) + (d * fused_dim + fused_dim)
+            + (2 * fused_dim) + (fused_dim * num_labels + num_labels)
+        )
+        diff = abs(total - target_params)
+        if diff < best_diff:
+            best_diff, best_d = diff, d
+        if total > target_params * 1.2:
+            break
+    return best_d
+
+
+class SelfAttentionNERHead(nn.Module):
+    """Parameter-matched Pre-Norm Multi-Head Self-Attention control head (exact padding masking)."""
+
+    def __init__(
+        self,
+        input_dim: int,
+        num_labels: int,
+        ner_mode: str = "nested",
+        attn_dim: int = 288,
+        num_heads: int = 8,
+        fused_dim: int = 384,
+        dropout: float = 0.1,
+        pos_weight: float = 2.0,
+        focal_gamma: float = 1.0,
+    ) -> None:
+        super().__init__()
+        self.ner_mode = ner_mode
+        self.num_labels = num_labels
+        self.focal_gamma = float(focal_gamma)
+        self.in_norm = nn.LayerNorm(input_dim)
+        self.in_proj = nn.Linear(input_dim, attn_dim)
+        self.attn_norm = nn.LayerNorm(attn_dim)
+        self.attn = nn.MultiheadAttention(attn_dim, num_heads=num_heads, dropout=dropout, batch_first=True)
+        self.ffn_norm = nn.LayerNorm(attn_dim)
+        self.ffn = nn.Sequential(
+            nn.Linear(attn_dim, 2 * attn_dim),
+            nn.GELU(),
+            nn.Dropout(dropout),
+            nn.Linear(2 * attn_dim, attn_dim),
+            nn.Dropout(dropout),
+        )
+        self.out_norm = nn.LayerNorm(attn_dim)
+        self.out_proj = nn.Sequential(
+            nn.Linear(attn_dim, fused_dim),
+            nn.GELU(),
+            nn.Dropout(dropout),
+            nn.LayerNorm(fused_dim),
+        )
+        self.classifier = nn.Linear(fused_dim, num_labels)
+        self.register_buffer(
+            "pos_weight_tensor",
+            torch.full((num_labels,), float(pos_weight), dtype=torch.float32),
+            persistent=False,
+        )
+
+    def forward(
+        self,
+        hidden_states: torch.Tensor,
+        attention_mask: Optional[torch.Tensor] = None,
+        labels: Optional[torch.Tensor] = None,
+        loss_mask: Optional[torch.Tensor] = None,
+    ) -> Dict[str, Any]:
+        h = self.in_proj(self.in_norm(hidden_states))
+        kpm = (attention_mask == 0) if attention_mask is not None else None
+        # Ensure at least one valid position per row to prevent NaN in softmax
+        if kpm is not None and kpm.all(dim=1).any():
+            kpm = kpm.clone()
+            kpm[:, 0] = False
+        attn_out, _ = self.attn(
+            self.attn_norm(h), self.attn_norm(h), self.attn_norm(h),
+            key_padding_mask=kpm,
+            need_weights=False,
+        )
+        h = h + attn_out
+        h = h + self.ffn(self.ffn_norm(h))
+        if attention_mask is not None:
+            h = h * attention_mask.to(h.dtype).unsqueeze(-1)
+        fused = self.out_proj(self.out_norm(h))
+        logits = self.classifier(fused)
+        loss = _compute_ner_loss(
+            logits, labels, loss_mask, self.ner_mode, self.num_labels, self.pos_weight_tensor, self.focal_gamma
+        )
+        return {"loss": loss, "logits": logits}
+
+
+def count_effective_active_params(
+    head: nn.Module,
+    *,
+    spike_mode: str = "hard",
+    readout_mode: str = "both",
+    static_threshold: bool = False,
+) -> Dict[str, int]:
+    """Return both total trainable params and effective active params (Condition 6).
+
+    Accounts for parameters that exist for structural parity but do not participate in
+    forward/backward computation in specific ablation arms:
+    - `static_threshold=True`: `gamma` is frozen (`requires_grad=False`) -> already excluded from trainable.
+    - `hard_reset` / `soft_reset`: `raw_beta`, `raw_rho`, `gamma` are bypassed because (U, b, s) are zeroed before each step.
+    - `readout_mode="spikes_only"`: the `U_fast` and `U_slow` columns (half of `fusion_norm` & `fusion_proj[0].weight`) multiply strict zeros.
+    """
+    total_all = sum(p.numel() for p in head.parameters())
+    total_trainable = sum(p.numel() for p in head.parameters() if p.requires_grad)
+    inactive = 0
+
+    if isinstance(head, MultiTimescaleALIFNERHead):
+        core = head.core
+        if spike_mode in ("hard_reset", "soft_reset", "state_reset"):
+            for name, p in core.named_parameters():
+                if p.requires_grad and any(k in name for k in ("raw_beta", "raw_rho", "gamma")):
+                    inactive += p.numel()
+        if readout_mode == "spikes_only":
+            # Half of concat_dim (U_fast + U_slow) is strictly zeroed before fusion_norm & fusion_proj[0]
+            concat_dim = core.fusion_norm.normalized_shape[0]
+            half_dim = concat_dim // 2
+            # fusion_norm weight + bias on zeroed channels + half columns of fusion_proj[0].weight
+            inactive += 2 * half_dim
+            inactive += core.fusion_proj[0].out_features * half_dim
+
+    return {
+        "total_params": int(total_all),
+        "trainable_params": int(total_trainable),
+        "effective_active_params": int(max(0, total_trainable - inactive)),
+    }
+
+
+def build_pilot_ner_head(
+    arm_name: str,
+    input_dim: int,
+    num_labels: int,
+    ner_mode: str = "nested",
+    branch_hidden_dim: int = 192,
+    fused_dim: int = 384,
+    surrogate_type: str = "atan",
+    surrogate_alpha: float = 2.0,
+    chunk_size: int = 256,
+    dropout: float = 0.1,
+    pos_weight: float = 2.0,
+    focal_gamma: float = 1.0,
+    use_jit: bool = True,
+) -> Tuple[nn.Module, Dict[str, Any]]:
+    """Unified factory for ALL 12 Frozen-Encoder Wojood Falsification Pilot arms."""
+    ref_alif = MultiTimescaleALIFNERHead(
+        input_dim=input_dim,
+        num_labels=num_labels,
+        ner_mode=ner_mode,
+        branch_hidden_dim=branch_hidden_dim,
+        fused_dim=fused_dim,
+        static_threshold=False,
+        surrogate_type=surrogate_type,
+        surrogate_alpha=surrogate_alpha,
+        chunk_size=chunk_size,
+        dropout=dropout,
+        pos_weight=pos_weight,
+        focal_gamma=focal_gamma,
+        use_jit=False,
+    )
+    target_p = count_trainable_params(ref_alif)
+
+    alif_arms = {
+        "hard_carry": dict(spike_mode="hard", readout_mode="both", static_threshold=False),
+        "soft_carry": dict(spike_mode="continuous_soft", readout_mode="both", static_threshold=False),
+        "hard_reset": dict(spike_mode="hard_reset", readout_mode="both", static_threshold=False),
+        "soft_reset": dict(spike_mode="soft_reset", readout_mode="both", static_threshold=False),
+        "spikes_only": dict(spike_mode="hard", readout_mode="spikes_only", static_threshold=False),
+        "lif_hard_carry": dict(spike_mode="hard", readout_mode="both", static_threshold=True),
+        "lif_soft_carry": dict(spike_mode="continuous_soft", readout_mode="both", static_threshold=True),
+    }
+
+    if arm_name in alif_arms:
+        cfg = alif_arms[arm_name]
+        head = MultiTimescaleALIFNERHead(
+            input_dim=input_dim,
+            num_labels=num_labels,
+            ner_mode=ner_mode,
+            branch_hidden_dim=branch_hidden_dim,
+            fused_dim=fused_dim,
+            static_threshold=bool(cfg["static_threshold"]),
+            surrogate_type=surrogate_type,
+            surrogate_alpha=surrogate_alpha,
+            chunk_size=chunk_size,
+            dropout=dropout,
+            pos_weight=pos_weight,
+            focal_gamma=focal_gamma,
+            use_jit=use_jit,
+            spike_mode=str(cfg["spike_mode"]),
+            readout_mode=str(cfg["readout_mode"]),
+        )
+        pinfo = count_effective_active_params(
+            head,
+            spike_mode=str(cfg["spike_mode"]),
+            readout_mode=str(cfg["readout_mode"]),
+            static_threshold=bool(cfg["static_threshold"]),
+        )
+        return head, {"arm_name": arm_name, **cfg, **pinfo}
+
+    if arm_name == "linear_focal":
+        head = LinearFocalNERHead(
+            input_dim=input_dim,
+            num_labels=num_labels,
+            ner_mode=ner_mode,
+            dropout=dropout,
+            pos_weight=pos_weight,
+            focal_gamma=focal_gamma,
+        )
+        pinfo = count_effective_active_params(head)
+        return head, {"arm_name": arm_name, **pinfo}
+
+    if arm_name == "mlp_matched":
+        mh = find_matched_mlp_ner_hidden_dim(target_p, input_dim, fused_dim, num_labels)
+        head = MatchedMLPNERHead(
+            input_dim=input_dim,
+            num_labels=num_labels,
+            ner_mode=ner_mode,
+            mlp_hidden_dim=mh,
+            fused_dim=fused_dim,
+            dropout=dropout,
+            pos_weight=pos_weight,
+            focal_gamma=focal_gamma,
+        )
+        pinfo = count_effective_active_params(head)
+        return head, {"arm_name": arm_name, "mlp_hidden_dim": mh, **pinfo}
+
+    if arm_name == "dual_gru_matched":
+        gh = find_matched_gru_hidden_dim(target_p, input_dim, fused_dim, task_type="ner", num_labels=num_labels)
+        head = DualGRUNERHead(
+            input_dim=input_dim,
+            num_labels=num_labels,
+            ner_mode=ner_mode,
+            gru_hidden_dim=gh,
+            fused_dim=fused_dim,
+            dropout=dropout,
+            pos_weight=pos_weight,
+            focal_gamma=focal_gamma,
+        )
+        pinfo = count_effective_active_params(head)
+        return head, {"arm_name": arm_name, "gru_hidden_dim": gh, **pinfo}
+
+    if arm_name == "dual_lstm_matched":
+        lh = find_matched_lstm_hidden_dim(target_p, input_dim, fused_dim, num_labels)
+        head = DualLSTMNERHead(
+            input_dim=input_dim,
+            num_labels=num_labels,
+            ner_mode=ner_mode,
+            lstm_hidden_dim=lh,
+            fused_dim=fused_dim,
+            dropout=dropout,
+            pos_weight=pos_weight,
+            focal_gamma=focal_gamma,
+        )
+        pinfo = count_effective_active_params(head)
+        return head, {"arm_name": arm_name, "lstm_hidden_dim": lh, **pinfo}
+
+    if arm_name == "self_attn_matched":
+        n_heads = 8 if input_dim >= 256 else 4
+        ad = find_matched_self_attn_dim(target_p, input_dim, fused_dim, num_labels, num_heads=n_heads)
+        head = SelfAttentionNERHead(
+            input_dim=input_dim,
+            num_labels=num_labels,
+            ner_mode=ner_mode,
+            attn_dim=ad,
+            num_heads=n_heads,
+            fused_dim=fused_dim,
+            dropout=dropout,
+            pos_weight=pos_weight,
+            focal_gamma=focal_gamma,
+        )
+        pinfo = count_effective_active_params(head)
+        return head, {"arm_name": arm_name, "attn_dim": ad, "num_heads": n_heads, **pinfo}
+
+    raise ValueError(f"Unknown pilot NER arm '{arm_name}'.")

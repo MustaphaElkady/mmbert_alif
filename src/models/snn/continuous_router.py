@@ -231,7 +231,18 @@ class BiGRURouter(nn.Module):
         tau = float(self.target_tau if target_tau is None else target_tau)
         x = self.input_norm(hidden_states.float())
         with torch.amp.autocast(device_type=x.device.type, enabled=False):
-            h, _ = self.gru(x)
+            if attention_mask is not None:
+                lengths = attention_mask.long().sum(dim=1).clamp_min(1).cpu()
+                packed = nn.utils.rnn.pack_padded_sequence(
+                    x, lengths, batch_first=True, enforce_sorted=False
+                )
+                packed_out, _ = self.gru(packed)
+                h, _ = nn.utils.rnn.pad_packed_sequence(
+                    packed_out, batch_first=True, total_length=x.size(1)
+                )
+                h = h * attention_mask.float().unsqueeze(-1)
+            else:
+                h, _ = self.gru(x)
             scores = self.score_proj(self.score_norm(h)).squeeze(-1)
 
         sel = select_and_pack_tokens(

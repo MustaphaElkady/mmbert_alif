@@ -133,16 +133,16 @@ class MmBertAlifFullModel(RoutedMmBertTaskModel):
         hidden = enc_out.last_hidden_state
         r_out = enc_out.router_outputs or {}
 
+        keep_rate_t = r_out.get("empirical_keep_rate", r_out.get("keep_rate"))
+        adj_rate_t = r_out.get("adjacency_rate", r_out.get("token_adjacency_rate"))
         traces: Dict[str, Any] = {
             "variant": self.variant_name,
             "router_type": self.variant_spec.router_type,
             "head_type": self.variant_spec.head_type,
             "keep_mask": r_out.get("keep_mask"),
-            "keep_scores": r_out.get("keep_scores"),
-            "keep_rate": float(r_out["keep_rate"].item()) if "keep_rate" in r_out else 1.0,
-            "token_adjacency_rate": float(r_out["token_adjacency_rate"].item())
-            if "token_adjacency_rate" in r_out
-            else 1.0,
+            "keep_scores": r_out.get("scores", r_out.get("keep_scores")),
+            "keep_rate": float(keep_rate_t.item()) if keep_rate_t is not None else 1.0,
+            "token_adjacency_rate": float(adj_rate_t.item()) if adj_rate_t is not None else 1.0,
         }
 
         # Extract Fast vs. Slow ALIF spike & membrane traces if the head has a multi-timescale core

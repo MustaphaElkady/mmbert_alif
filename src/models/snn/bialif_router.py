@@ -151,30 +151,44 @@ def select_and_pack_tokens(
         if dyn_keep.sum().item() == 0:
             dyn_keep[0, 0] = True
         idx = torch.nonzero(dyn_keep[0], as_tuple=False).squeeze(-1).unsqueeze(0)  # [1, M]
+        packed_active_mask = torch.ones_like(idx, dtype=torch.bool)
+        per_sample_budget = torch.tensor([idx.size(1)], dtype=torch.long, device=device)
         keep_f = dyn_keep.float()
     else:
-        # Context-aware fixed-budget batch packing:
-        # M = max_b( n_protected_b + ceil(tau * n_valid_unprotected_b) )
-        # Ensures padding and protected tokens never inflate the unprotected context budget.
+        # Strict per-sample context-aware budget packing:
+        # B_i = P_i + ceil(tau * (N_i - P_i)), M = max_i B_i
+        # Shorter samples keep ONLY their top B_i tokens; excess (M - B_i) slots are masked out
+        # in upper attention, STE weights, and residual bypass scatter-merge.
         n_prot_b = prot_mask.sum(dim=1)
         n_unprot_b = unprot_valid.sum(dim=1)
-        per_sample_budget = n_prot_b + torch.ceil(float(target_tau) * n_unprot_b.float()).long()
+        per_sample_budget = (
+            n_prot_b + torch.ceil(float(target_tau) * n_unprot_b.float()).long()
+        ).clamp(min=1, max=seq_len)
         budget_m = max(1, int(per_sample_budget.max().item()))
         budget_m = min(seq_len, budget_m)
 
-        topk_idx = torch.topk(rank_scores, k=budget_m, dim=1, largest=True, sorted=False).indices
+        # sorted=True returns descending rank order so rank < B_i selects exact per-sample budget
+        topk_idx = torch.topk(rank_scores, k=budget_m, dim=1, largest=True, sorted=True).indices
+        rank_positions = torch.arange(budget_m, device=device, dtype=torch.long).unsqueeze(0)
+        active_by_rank = rank_positions < per_sample_budget.unsqueeze(1)  # [B, M] bool
+
         # Sort selected indices ascending to preserve original temporal order for RoPE & sliding window
-        idx, _ = torch.sort(topk_idx, dim=1)  # [B, M]
+        idx, sort_perm = torch.sort(topk_idx, dim=1)  # [B, M]
+        packed_active_mask = torch.gather(active_by_rank, dim=1, index=sort_perm)
+        packed_active_mask = packed_active_mask & torch.gather(valid_mask, dim=1, index=idx)
 
         keep_f = torch.zeros((bsz, seq_len), dtype=torch.float32, device=device)
-        keep_f.scatter_(1, idx, 1.0)
+        keep_f.scatter_(1, idx, packed_active_mask.float())
         keep_f = keep_f * valid_mask.float()
 
-    # Straight-Through Estimator (STE) weights on selected tokens: 1.0 forward, grad through probs
+    # Straight-Through Estimator (STE) weights on selected tokens:
+    # Active positions: 1.0 forward, grad through probs; Protected: constant 1.0; Excess (> B_i): 0.0
     sel_probs = probs.gather(1, idx)  # [B, M]
     sel_prot = prot_mask.gather(1, idx)
-    sel_ste = 1.0 + (sel_probs - sel_probs.detach())
-    sel_ste = torch.where(sel_prot, torch.ones_like(sel_ste), sel_ste)
+    active_f = packed_active_mask.float()
+    sel_ste = active_f + (sel_probs - sel_probs.detach()) * active_f
+    sel_ste = torch.where(sel_prot & packed_active_mask, torch.ones_like(sel_ste), sel_ste)
+    sel_ste = sel_ste * active_f
 
     soft_ste = keep_f.detach() + (probs - probs.detach())
     soft_ste = torch.where(prot_mask, torch.ones_like(soft_ste), soft_ste)
@@ -186,6 +200,8 @@ def select_and_pack_tokens(
         "keep_mask": keep_f,
         "probs": probs,
         "selected_indices": idx,
+        "packed_active_mask": packed_active_mask,
+        "per_sample_budget": per_sample_budget,
         "selected_ste_weights": sel_ste,
         "soft_ste_mask": soft_ste,
         "adjacency_rate": adj,

@@ -376,7 +376,11 @@ class RoutedMmBertEncoder(nn.Module):
             # self-attention importance gradients back to the router through Layers 12..22!)
             packed_h = packed_h * sel_ste.to(packed_h.dtype).unsqueeze(-1)
             packed_pos_ids = torch.gather(position_ids, dim=1, index=idx)         # [B, M]
-            packed_attn_mask = torch.gather(attention_mask, dim=1, index=idx)     # [B, M]
+            packed_active = router_out.get("packed_active_mask")
+            if packed_active is not None:
+                packed_attn_mask = packed_active.long()                           # [B, M] strict B_i mask
+            else:
+                packed_attn_mask = torch.gather(attention_mask, dim=1, index=idx) # [B, M]
 
             self.last_upper_position_ids = packed_pos_ids
             self.last_upper_seq_len = packed_len

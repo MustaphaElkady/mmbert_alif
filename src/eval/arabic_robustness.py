@@ -179,20 +179,140 @@ def perturb_wojood_examples(
     return perturbed
 
 
+def _perturb_arabic_text_with_char_map(
+    text: str,
+    noise_prob: float,
+    rng: random.Random,
+    apply_clitic_spacing: bool = False,
+) -> tuple[str, List[int], List[int]]:
+    """Perturb Arabic text while building exact char-offset maps `[orig_idx] -> new_start/new_end`.
+
+    Guarantees that QA answer spans `(answer_start, answer_text)` remain exactly aligned
+    even when diacritics are inserted/stripped or clitic spaces are added.
+    """
+    n = len(text)
+    if noise_prob <= 0.0 or n == 0:
+        return text, list(range(n + 1)), list(range(n + 1))
+
+    out_chars: List[str] = []
+    # orig_start_map[i] = start index in perturbed text for original char i
+    # orig_end_map[i]   = exclusive end index in perturbed text after original char i-1
+    orig_start_map: List[int] = [0] * (n + 1)
+    orig_end_map: List[int] = [0] * (n + 1)
+
+    p = float(noise_prob)
+    pos = 0
+    while pos < n:
+        ch = text[pos]
+        if ch == " ":
+            orig_start_map[pos] = len(out_chars)
+            out_chars.append(" ")
+            orig_end_map[pos + 1] = len(out_chars)
+            pos += 1
+            continue
+
+        # Find contiguous word span [word_start, word_end)
+        word_start = pos
+        while pos < n and text[pos] != " ":
+            pos += 1
+        word_end = pos
+
+        word_out_start = len(out_chars)
+        for i in range(word_start, word_end):
+            c = text[i]
+            orig_start_map[i] = len(out_chars)
+            if DIACRITIC_RE.match(c):
+                if rng.random() < p:
+                    orig_end_map[i + 1] = len(out_chars)
+                    continue
+                out_chars.append(c)
+                orig_end_map[i + 1] = len(out_chars)
+                continue
+
+            new_ch = c
+            if rng.random() < p:
+                if c in ALEF_VARIANTS:
+                    new_ch = "ا"
+                elif c == "ا":
+                    new_ch = rng.choice(ALEF_VARIANTS)
+                elif c == "ة":
+                    new_ch = "ه"
+                elif c == "ه":
+                    new_ch = "ة"
+                elif c == "ى":
+                    new_ch = "ي"
+                elif c == "ي":
+                    new_ch = "ى"
+            out_chars.append(new_ch)
+
+            if "\u0621" <= new_ch <= "\u064A" and rng.random() < (0.5 * p):
+                out_chars.append(rng.choice(ARABIC_DIACRITICS))
+
+            orig_end_map[i + 1] = len(out_chars)
+
+        # Optional clitic split (shifts char indices after split point by +1)
+        word_out_len = len(out_chars) - word_out_start
+        if apply_clitic_spacing and word_out_len >= 4 and rng.random() < (0.35 * p):
+            w_str = "".join(out_chars[word_out_start:])
+            split_k = 0
+            if w_str.startswith("و") or w_str.startswith("ف"):
+                split_k = 1
+            elif w_str.startswith("ال"):
+                split_k = 2
+            if split_k > 0:
+                ins_at = word_out_start + split_k
+                out_chars.insert(ins_at, " ")
+                for i in range(word_start, word_end):
+                    if orig_start_map[i] >= ins_at:
+                        orig_start_map[i] += 1
+                    if orig_end_map[i + 1] > ins_at:
+                        orig_end_map[i + 1] += 1
+
+    orig_start_map[n] = len(out_chars)
+    orig_end_map[0] = 0
+    return "".join(out_chars), orig_start_map, orig_end_map
+
+
 def perturb_qa_examples(
     examples: Sequence[QAExample],
     noise_prob: float,
     seed: int = 42,
 ) -> List[QAExample]:
-    """Perturb Arabic QA questions and contexts (keeping exact gold answers for robustness eval)."""
+    """Perturb Arabic QA questions and contexts while accurately remapping gold answer offsets."""
     if noise_prob <= 0.0:
         return list(examples)
     perturbed: List[QAExample] = []
     for idx, ex in enumerate(examples):
         p_q = perturb_arabic_text(ex.question, noise_prob=noise_prob, seed=seed + idx * 2, apply_clitic_spacing=True)
-        # Keep context length-preserving (disable clitic spacing on context) so answer offsets stay valid
-        p_c = perturb_arabic_text(ex.context, noise_prob=noise_prob, seed=seed + idx * 2 + 1, apply_clitic_spacing=False)
-        perturbed.append(replace(ex, question=p_q, context=p_c))
+        rng_c = random.Random(seed + idx * 2 + 1)
+        p_c, start_map, end_map = _perturb_arabic_text_with_char_map(
+            ex.context, noise_prob=noise_prob, rng=rng_c, apply_clitic_spacing=False
+        )
+        new_starts: List[int] = []
+        new_texts: List[str] = []
+        n_ctx = len(ex.context)
+        for orig_s, orig_t in zip(ex.answer_starts, ex.answer_texts):
+            if orig_s < 0 or orig_s >= n_ctx or not orig_t:
+                new_starts.append(orig_s)
+                new_texts.append(orig_t)
+                continue
+            orig_e = min(n_ctx, orig_s + len(orig_t))
+            ns = start_map[orig_s]
+            ne = end_map[orig_e]
+            if ne <= ns:
+                ne = min(len(p_c), ns + max(1, len(orig_t)))
+            remapped_txt = p_c[ns:ne]
+            new_starts.append(ns)
+            new_texts.append(remapped_txt if remapped_txt else orig_t)
+        perturbed.append(
+            replace(
+                ex,
+                question=p_q,
+                context=p_c,
+                answer_starts=new_starts,
+                answer_texts=new_texts,
+            )
+        )
     return perturbed
 
 

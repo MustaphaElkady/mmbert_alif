@@ -124,9 +124,9 @@ def parse_stage2_args() -> argparse.Namespace:
     parser.add_argument(
         "--alif_spike_mode",
         type=str,
-        choices=["hard", "continuous_soft", "state_reset"],
+        choices=["hard", "continuous_soft", "hard_reset", "soft_reset", "state_reset"],
         default="hard",
-        help="Decisive SNN falsification mode: hard (binary spikes), continuous_soft (no Heaviside), or state_reset (no temporal memory).",
+        help="Decisive SNN falsification mode: hard, continuous_soft, hard_reset, soft_reset, or state_reset.",
     )
     parser.add_argument(
         "--alif_readout_mode",

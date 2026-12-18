@@ -143,6 +143,8 @@ def export_per_example_predictions(
                         pred_spans |= _extract_bio_spans(p_tags)
                         gold_spans |= _extract_bio_spans(g_tags)
                     tp = len(pred_spans & gold_spans)
+                    fp = len(pred_spans - gold_spans)
+                    fn = len(gold_spans - pred_spans)
                     p = tp / len(pred_spans) if pred_spans else (1.0 if not gold_spans else 0.0)
                     r = tp / len(gold_spans) if gold_spans else (1.0 if not pred_spans else 0.0)
                     f1 = (2 * p * r / (p + r)) if (p + r) > 0 else 0.0
@@ -156,6 +158,8 @@ def export_per_example_predictions(
                     pred_spans = _extract_bio_spans(p_tags)
                     gold_spans = _extract_bio_spans(g_tags)
                     tp = len(pred_spans & gold_spans)
+                    fp = len(pred_spans - gold_spans)
+                    fn = len(gold_spans - pred_spans)
                     p = tp / len(pred_spans) if pred_spans else (1.0 if not gold_spans else 0.0)
                     r = tp / len(gold_spans) if gold_spans else (1.0 if not pred_spans else 0.0)
                     f1 = (2 * p * r / (p + r)) if (p + r) > 0 else 0.0
@@ -165,6 +169,9 @@ def export_per_example_predictions(
                 records.append(
                     {
                         "id": f"ner_{ex_counter:06d}",
+                        "tp": int(tp),
+                        "fp": int(fp),
+                        "fn": int(fn),
                         "f1": float(f1),
                         "precision": float(p),
                         "recall": float(r),
@@ -195,39 +202,56 @@ def export_per_example_predictions(
             example_ids = batch["example_ids"]
             offsets = batch["offset_mapping"]
             context_masks = batch["context_mask"]
+            cls_indices = batch.get("cls_indices", [0] * len(example_ids))
 
             for b, ex_id in enumerate(example_ids):
-                s_log = start_logits[b]
-                e_log = end_logits[b]
+                s_log = start_logits[b].clone()
+                e_log = end_logits[b].clone()
                 cmask = context_masks[b].bool()
-                if cmask.any():
-                    s_masked = s_log.masked_fill(~cmask, -1e9)
-                    e_masked = e_log.masked_fill(~cmask, -1e9)
-                    s_idx = int(s_masked.argmax().item())
-                    e_idx = int(e_masked[s_idx : min(s_idx + 40, e_masked.size(0))].argmax().item()) + s_idx
-                    span_score = float(s_masked[s_idx].item() + e_masked[e_idx].item())
-                    s_prob = float(torch.softmax(s_masked, dim=-1)[s_idx].item())
-                    e_prob = float(torch.softmax(e_masked, dim=-1)[e_idx].item())
-                    span_conf = 0.5 * (s_prob + e_prob)
-                else:
-                    s_idx, e_idx, span_score, span_conf = 0, 0, -1e9, 0.0
-
+                cls_idx = int(cls_indices[b])
                 no_ans_p = float(no_ans_probs[b].item())
+                s_log[~cmask] = -1e4
+                e_log[~cmask] = -1e4
+                s_probs = torch.softmax(s_log, dim=-1)
+                e_probs = torch.softmax(e_log, dim=-1)
+
+                best_span_score = -1e9
+                best_span_prob = 0.0
+                best_text = ""
+                ex = ex_map.get(ex_id)
+                if ex is not None and cmask.any():
+                    top_k = min(15, s_log.size(0))
+                    top_starts = torch.topk(s_log, k=top_k).indices.tolist()
+                    top_ends = torch.topk(e_log, k=top_k).indices.tolist()
+                    off = offsets[b]
+                    for s_idx in top_starts:
+                        if s_idx == cls_idx or not cmask[s_idx]:
+                            continue
+                        for e_idx in top_ends:
+                            if e_idx == cls_idx or not cmask[e_idx]:
+                                continue
+                            if e_idx < s_idx or (e_idx - s_idx + 1) > 64:
+                                continue
+                            c_start, c_end = int(off[s_idx][0]), int(off[e_idx][1])
+                            if c_end <= c_start:
+                                continue
+                            sc = float(s_log[s_idx].item() + e_log[e_idx].item())
+                            if sc > best_span_score:
+                                best_span_score = sc
+                                best_span_prob = float(
+                                    math.sqrt(max(0.0, s_probs[s_idx].item() * e_probs[e_idx].item()))
+                                )
+                                best_text = ex.context[c_start:c_end]
+
+                cand_rank_score = (1.0 - no_ans_p) * max(best_span_prob, 1e-6)
                 prev = best_per_ex.get(ex_id)
-                if prev is None or span_score > prev["span_score"]:
-                    pred_text = ""
-                    if ex_id in ex_map and cmask.any():
-                        ex = ex_map[ex_id]
-                        off = offsets[b]
-                        c_start = int(off[s_idx][0])
-                        c_end = int(off[e_idx][1])
-                        if 0 <= c_start < c_end <= len(ex.context):
-                            pred_text = ex.context[c_start:c_end]
+                if prev is None or cand_rank_score > prev["rank_score"]:
+                    abstain = (no_ans_p >= 0.5) or (best_text.strip() == "")
                     best_per_ex[ex_id] = {
-                        "span_score": span_score,
-                        "pred_text": "" if no_ans_p >= 0.5 else pred_text,
+                        "rank_score": cand_rank_score,
+                        "pred_text": "" if abstain else best_text,
                         "no_ans_prob": no_ans_p,
-                        "confidence": float(no_ans_p if no_ans_p >= 0.5 else span_conf),
+                        "confidence": float(no_ans_p if abstain else (1.0 - no_ans_p) * best_span_prob),
                     }
 
         for ex_id in sorted(best_per_ex.keys()):
@@ -240,7 +264,7 @@ def export_per_example_predictions(
                 f1 = 1.0 if normalize_arabic_text(pred) == "" else 0.0
                 em = f1
             else:
-                gold_list = ex.answers if ex.answers else [""]
+                gold_list = ex.answer_texts if getattr(ex, "answer_texts", None) else [""]
                 pairs = [compute_qa_em_f1_single(pred, g) for g in gold_list]
                 em = max(p[0] for p in pairs)
                 f1 = max(p[1] for p in pairs)
@@ -339,8 +363,8 @@ def run_single_variant_seed(
         max_len = args.max_length or int(ds_cfg.get("max_length", 128 if args.tiny_dummy_model else 2048))
         stride = min(max_len // 2, int(ds_cfg.get("doc_stride", 512)))
         if args.dry_run or args.tiny_dummy_model:
-            train_ex = create_synthetic_qa_examples(24, seed=seed)
-            val_ex = create_synthetic_qa_examples(12, seed=seed + 1)
+            train_ex = create_synthetic_qa_examples(24, long_context=(task == "tydiqa_ar"))
+            val_ex = create_synthetic_qa_examples(12, long_context=(task == "tydiqa_ar"))
         elif task == "tydiqa_ar":
             train_ex = load_tydiqa_arabic(split="train", config_name=ds_cfg.get("hf_config", "primary_task"))
             val_ex = load_tydiqa_arabic(split="validation", config_name=ds_cfg.get("hf_config", "primary_task"))
@@ -352,6 +376,14 @@ def run_single_variant_seed(
         val_ds = ArabicQADataset(val_ex, tokenizer, max_length=max_len, doc_stride=stride, is_training=False)
         collate_fn = partial(qa_collate_fn, pad_token_id=tokenizer.pad_token_id or 0)
         num_labels = 2
+
+    # Resolve optional 'auto' no_ans_pos_weight consistently with Stage 2/3
+    raw_pos_w = tr_cfg.get("no_ans_pos_weight", "auto" if task == "arabicaqa" else 1.0)
+    if str(raw_pos_w).lower() == "auto" and task != "wojood_ner":
+        n_no = sum(1 for f in train_ds.features if f["is_impossible"] > 0.5)
+        resolved_no_ans_pos_weight = float(min(25.0, max(1.0, (len(train_ds.features) - n_no) / max(1, n_no))))
+    else:
+        resolved_no_ans_pos_weight = float(raw_pos_w) if str(raw_pos_w).lower() != "auto" else 1.0
 
     # 2. Build unified Stage 4 model
     model: torch.nn.Module = build_stage4_model(
@@ -373,7 +405,7 @@ def run_single_variant_seed(
         dropout=dropout,
         pos_weight=float(tr_cfg.get("bce_pos_weight", 2.0)),
         no_ans_loss_weight=float(tr_cfg.get("no_ans_loss_weight", 1.0)),
-        no_ans_pos_weight=float(tr_cfg.get("no_ans_pos_weight", 1.0)),
+        no_ans_pos_weight=resolved_no_ans_pos_weight,
         tiny_dummy_model=args.tiny_dummy_model,
     ).to(device)
 

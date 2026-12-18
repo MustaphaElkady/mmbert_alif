@@ -501,9 +501,18 @@ class MmBertForExtractiveQA(nn.Module):
             start_pos = start_positions.clamp(0, seq_len - 1)
             end_pos = end_positions.clamp(0, seq_len - 1)
 
+            # Mask padding positions before softmax (always keep CLS index 0 valid for NoAns)
+            s_for_loss = start_logits.float()
+            e_for_loss = end_logits.float()
+            if attention_mask is not None:
+                valid_ce = attention_mask.bool().clone()
+                valid_ce[:, 0] = True
+                s_for_loss = s_for_loss.masked_fill(~valid_ce, -1e4)
+                e_for_loss = e_for_loss.masked_fill(~valid_ce, -1e4)
+
             # Compute losses in FP32 for stability under FP16 AMP
-            start_loss = F.cross_entropy(start_logits.float(), start_pos)
-            end_loss = F.cross_entropy(end_logits.float(), end_pos)
+            start_loss = F.cross_entropy(s_for_loss, start_pos)
+            end_loss = F.cross_entropy(e_for_loss, end_pos)
             span_loss = 0.5 * (start_loss + end_loss)
             loss = span_loss
 
