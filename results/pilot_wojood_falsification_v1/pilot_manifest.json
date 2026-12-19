@@ -1,0 +1,103 @@
+{
+  "git_commit": "605e197",
+  "model_name_or_path": "jhu-clsp/mmbert-base",
+  "device": "cuda",
+  "torch_version": "2.5.1",
+  "train_size": 2048,
+  "val_size": 3304,
+  "train_val_exact_overlap": 91,
+  "same_type_nested_audit": {
+    "total_gold_spans": 9038,
+    "total_inner_nested_spans": 1797,
+    "same_type_nested_spans": 0
+  },
+  "epochs": 5,
+  "batch_size": 16,
+  "lr": 0.001,
+  "loss": "FocalBCE(pos_weight=2.0, focal_gamma=1.0)",
+  "pred_threshold": 0.5,
+  "train_seeds": [
+    42,
+    102,
+    202
+  ],
+  "noise_prob": 0.2,
+  "noise_seeds": [
+    301,
+    302,
+    303
+  ],
+  "practical_margin_delta": 0.005,
+  "bootstrap_resamples": 10000,
+  "cache_integrity": {
+    "ok": true,
+    "splits": {
+      "train": {
+        "n_sentences": 2048,
+        "mean_seq_len": 32.29,
+        "cache_mb": 99.576,
+        "encode_sec": 5.3,
+        "sha256_prefix": "d7b06dd893a100a6"
+      },
+      "val_clean": {
+        "n_sentences": 3304,
+        "mean_seq_len": 33.35,
+        "cache_mb": 165.916,
+        "encode_sec": 7.984,
+        "sha256_prefix": "70354820207f811e"
+      },
+      "val_noise_301": {
+        "n_sentences": 3304,
+        "mean_seq_len": 46.28,
+        "cache_mb": 230.24,
+        "encode_sec": 10.91,
+        "sha256_prefix": "b682b34fbe93f80b"
+      },
+      "val_noise_302": {
+        "n_sentences": 3304,
+        "mean_seq_len": 46.34,
+        "cache_mb": 230.55,
+        "encode_sec": 11.397,
+        "sha256_prefix": "dd4d815cc92d6665"
+      },
+      "val_noise_303": {
+        "n_sentences": 3304,
+        "mean_seq_len": 46.4,
+        "cache_mb": 230.84,
+        "encode_sec": 10.999,
+        "sha256_prefix": "843e5ecfe232cf74"
+      }
+    },
+    "total_cache_mb": 957.122
+  },
+  "realized_noise_stats": {
+    "301": {
+      "n_sentences": 3304,
+      "word_change_rate": 0.40207,
+      "char_change_rate": 0.28842,
+      "entity_word_change_rate": 0.3924,
+      "clean_subwords_per_word": 1.7995,
+      "noisy_subwords_per_word": 2.5454,
+      "subword_expansion_ratio": 1.41449
+    },
+    "302": {
+      "n_sentences": 3304,
+      "word_change_rate": 0.40401,
+      "char_change_rate": 0.28909,
+      "entity_word_change_rate": 0.39726,
+      "clean_subwords_per_word": 1.7995,
+      "noisy_subwords_per_word": 2.5494,
+      "subword_expansion_ratio": 1.41666
+    },
+    "303": {
+      "n_sentences": 3304,
+      "word_change_rate": 0.40643,
+      "char_change_rate": 0.29047,
+      "entity_word_change_rate": 0.39788,
+      "clean_subwords_per_word": 1.7995,
+      "noisy_subwords_per_word": 2.5522,
+      "subword_expansion_ratio": 1.41827
+    }
+  },
+  "total_elapsed_sec": 3008.22
+}
