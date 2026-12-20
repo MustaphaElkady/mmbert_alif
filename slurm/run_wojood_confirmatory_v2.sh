@@ -94,6 +94,8 @@ for ARM in "${ARMS[@]}"; do
         --dedup_train_against_val False \
         --open_test_set "${OPEN_TEST}" \
         --hf_backup_repo "${HF_BACKUP_REPO}" \
+        --hf_stage_prefix confirmatory_wojood_v2 \
+        --save_local_checkpoint False \
         --output_dir "${OUT_ROOT}" \
         "${EXTRA_FLAGS[@]}"
 done

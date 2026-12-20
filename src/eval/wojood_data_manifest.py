@@ -22,6 +22,7 @@ Implements finalized Confirmatory v2 requirements:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import string
@@ -303,6 +304,52 @@ def compute_deoverlap_masks(
     }
 
 
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def compute_dataset_fingerprints(
+    data_dir: Optional[Path],
+    split_sentence_counts: Optional[Dict[str, int]] = None,
+) -> Dict[str, Any]:
+    """Compute SHA-256 hashes, file sizes, and sentence counts for train.csv, val.csv, test.csv."""
+    counts = split_sentence_counts or {}
+    file_map = {
+        "train": "train.csv",
+        "validation": "val.csv",
+        "test": "test.csv",
+    }
+    files_info: Dict[str, Any] = {}
+    composite = hashlib.sha256()
+    base = Path(data_dir) if data_dir is not None else None
+
+    for split_name, fname in file_map.items():
+        fpath = (base / fname) if base is not None else None
+        exists = bool(fpath is not None and fpath.is_file())
+        sha = _sha256_file(fpath) if exists and fpath is not None else None
+        size_bytes = int(fpath.stat().st_size) if exists and fpath is not None else None
+        sent_count = int(counts[split_name]) if split_name in counts else None
+        files_info[fname] = {
+            "split": split_name,
+            "path": str(fpath) if fpath is not None else None,
+            "exists": exists,
+            "sha256": sha,
+            "size_bytes": size_bytes,
+            "sentence_count": sent_count,
+        }
+        composite.update(f"{fname}:{sha or 'MISSING'}:{sent_count}\n".encode("utf-8"))
+
+    return {
+        "data_dir": str(data_dir) if data_dir is not None else None,
+        "composite_sha256": composite.hexdigest(),
+        "files": files_info,
+    }
+
+
 def build_wojood_data_manifest(
     data_dir: Path,
     output_json: Optional[Path] = None,
@@ -312,6 +359,13 @@ def build_wojood_data_manifest(
     train_ex = splits["train"]
     val_ex = splits["validation"]
     test_ex = splits.get("test", [])
+
+    split_counts = {
+        "train": len(train_ex),
+        "validation": len(val_ex),
+        "test": len(test_ex),
+    }
+    fingerprints = compute_dataset_fingerprints(data_dir, split_sentence_counts=split_counts)
 
     within_by_policy: Dict[str, Any] = {}
     cross_by_policy: Dict[str, Any] = {}
@@ -330,13 +384,10 @@ def build_wojood_data_manifest(
 
     manifest = {
         "data_dir": str(data_dir),
+        "dataset_fingerprints": fingerprints,
         "num_entity_types": len(schema.entity_types),
         "num_bio_labels": schema.num_labels,
-        "official_split_sizes": {
-            "train": len(train_ex),
-            "validation": len(val_ex),
-            "test": len(test_ex),
-        },
+        "official_split_sizes": split_counts,
         "normalization_policies": list(NORMALIZATION_POLICIES),
         "within_split_duplicates_by_policy": within_by_policy,
         "cross_split_deoverlap_by_policy": cross_by_policy,
@@ -363,6 +414,13 @@ def main() -> None:
     m = build_wojood_data_manifest(Path(args.data_dir), Path(args.output_json))
     print("=== OFFICIAL WOJOOD 1.1 DATA MANIFEST (Dual Normalization + Entity-Level Same-Type Audit) ===")
     print("Official split sizes:", m["official_split_sizes"])
+    fp = m["dataset_fingerprints"]
+    print(f"Composite SHA-256: {fp['composite_sha256']}")
+    for fname, finfo in fp["files"].items():
+        print(
+            f"  {fname:10s} | exists={finfo['exists']} | bytes={finfo['size_bytes']} "
+            f"| sents={finfo['sentence_count']} | sha256={finfo['sha256']}"
+        )
 
     for pol in NORMALIZATION_POLICIES:
         print(f"\n--- Normalization Policy: [{pol.upper()}] ---")

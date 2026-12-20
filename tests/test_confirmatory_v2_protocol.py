@@ -13,6 +13,7 @@ from src.eval.wojood_confirmatory_ft import run_confirmatory_ft
 from src.eval.wojood_data_manifest import (
     audit_same_type_entity_loss_on_examples,
     build_wojood_data_manifest,
+    compute_dataset_fingerprints,
     extract_raw_spans_with_same_type_stack,
 )
 from src.models.heads.control_heads import build_pilot_ner_head
@@ -137,15 +138,38 @@ def test_v2_seed42_technical_dry_run_all_five_arms_dual_policies(tmp_path: Path)
             dedup_train_against_val=False,
             open_test_set=False,
             output_dir=str(out_root),
-            hf_backup_repo=None,
+            hf_backup_repo="mustaphaelkady/mmbert-alif-checkpoints-public",
+            hf_stage_prefix="confirmatory_wojood_v2",
+            save_local_checkpoint=False,
+            eval_only_checkpoint=None,
+            practical_equivalence_margin_pts=0.50,
             dry_run=True,
             tiny_dummy_model=True,
         )
         res = run_confirmatory_ft(args)
+        assert res["mode"] == "train_and_eval"
         assert res["test_opened"] is False
         assert res["val_clean_metrics"]["evaluation_policy"] == "official"
         assert res["val_clean_deoverlapped_conservative_metrics"]["normalization_policy"] == "conservative"
         assert res["val_clean_deoverlapped_extended_metrics"]["normalization_policy"] == "extended"
+
+        # Full provenance & checkpoint retention checks
+        assert "git_commit" in res and "backbone_revision" in res
+        assert "dependency_versions" in res and "torch" in res["dependency_versions"]
+        assert res["hyperparameters"]["backbone_lr"] == 2e-5
+        assert res["hyperparameters"]["head_lr"] == 2e-4
+        assert res["hyperparameters"]["practical_equivalence_margin_pts"] == 0.50
+        assert res["normalization_policies"] == ["official", "conservative", "extended"]
+        assert "composite_sha256" in res["dataset_fingerprints"]
+
+        ret = res["checkpoint_retention_policy"]
+        assert ret["hf_stage_prefix"] == "confirmatory_wojood_v2"
+        assert ret["unique_run_subdir"] == f"{arm}_seed42"
+        assert ret["unique_hf_checkpoint_uri"].endswith(f"/confirmatory_wojood_v2/{arm}_seed42/best_trainable_fp16.pt")
+        assert ret["local_pt_retained"] is False
+
+        fid = res["checkpoint_fp16_fidelity"]
+        assert fid is not None and "abs_nested_f1_diff_pts" in fid and fid["abs_nested_f1_diff_pts"] >= 0.0
 
         counts_path = out_root / f"{arm}_seed42" / "paired_sentence_counts.json.gz"
         with gzip.open(counts_path, "rt", encoding="utf-8") as gz:
@@ -153,3 +177,99 @@ def test_v2_seed42_technical_dry_run_all_five_arms_dual_policies(tmp_path: Path)
         assert "val_deoverlap_keep_mask_conservative" in c
         assert "val_deoverlap_keep_mask_extended" in c
         assert "test_clean" not in c
+
+
+def test_v2_dataset_fingerprints_sha256(tmp_path: Path):
+    """Dataset manifest fingerprints must record exact SHA-256, byte size, and sentence count."""
+    (tmp_path / "train.csv").write_text("a,b\n1,2\n", encoding="utf-8")
+    (tmp_path / "val.csv").write_text("a,b\n3,4\n", encoding="utf-8")
+    (tmp_path / "test.csv").write_text("a,b\n5,6\n", encoding="utf-8")
+
+    fp = compute_dataset_fingerprints(tmp_path, split_sentence_counts={"train": 100, "validation": 20, "test": 40})
+    assert len(fp["composite_sha256"]) == 64
+    for fname, expected_n in (("train.csv", 100), ("val.csv", 20), ("test.csv", 40)):
+        info = fp["files"][fname]
+        assert info["exists"] is True
+        assert len(info["sha256"]) == 64
+        assert info["size_bytes"] > 0
+        assert info["sentence_count"] == expected_n
+
+
+def test_v2_eval_only_mode_and_fp16_restoration_fidelity(tmp_path: Path):
+    """Eval-only mode must restore a saved compact FP16 checkpoint and evaluate official & de-overlapped test without retraining."""
+    out_root = tmp_path / "confirmatory_v2_eval_only"
+    base_kwargs = dict(
+        arm="hard_carry",
+        config=None,
+        hardware_config="configs/kaggle_t4x2.yaml",
+        model_name_or_path="dummy",
+        attn_implementation="sdpa",
+        freeze_embeddings=True,
+        gradient_checkpointing=False,
+        fp16=False,
+        max_length=48,
+        epochs=1,
+        batch_size=4,
+        eval_batch_size=4,
+        grad_accum=1,
+        lr=2e-5,
+        head_lr=2e-4,
+        weight_decay=0.01,
+        warmup_ratio=0.1,
+        dropout=0.1,
+        pos_weight=2.0,
+        focal_gamma=1.0,
+        pred_threshold=0.5,
+        branch_hidden_dim=16,
+        fused_dim=32,
+        seed=42,
+        noise_prob=0.20,
+        noise_seeds=[301, 302],
+        dedup_train_against_val=False,
+        output_dir=str(out_root),
+        hf_backup_repo=None,
+        hf_stage_prefix="confirmatory_wojood_v2",
+        practical_equivalence_margin_pts=0.50,
+        dry_run=True,
+        tiny_dummy_model=True,
+    )
+
+    # 1. Train & save compact FP16 checkpoint with test closed
+    train_res = run_confirmatory_ft(
+        argparse.Namespace(
+            **base_kwargs,
+            open_test_set=False,
+            save_local_checkpoint=True,
+            eval_only_checkpoint=None,
+        )
+    )
+    ckpt_path = out_root / "hard_carry_seed42" / "best_trainable_fp16.pt"
+    assert ckpt_path.is_file()
+    assert train_res["test_opened"] is False
+
+    # 2. Restore compact FP16 checkpoint in eval-only mode with test OPENED (no retraining!)
+    eval_res = run_confirmatory_ft(
+        argparse.Namespace(
+            **base_kwargs,
+            open_test_set=True,
+            save_local_checkpoint=False,
+            eval_only_checkpoint=str(ckpt_path),
+        )
+    )
+    assert eval_res["mode"] == "eval_only"
+    assert eval_res["history"] == []
+    assert eval_res["test_opened"] is True
+    assert eval_res["test_clean_metrics"]["evaluation_policy"] == "official"
+    assert eval_res["test_clean_deoverlapped_conservative_metrics"]["normalization_policy"] == "conservative"
+    assert eval_res["test_clean_deoverlapped_extended_metrics"]["normalization_policy"] == "extended"
+
+    # Exact bit-for-bit match between compact FP16 round-trip val F1 and restored eval-only val F1
+    assert eval_res["val_clean_metrics"]["nested_micro_f1"] == train_res["checkpoint_fp16_fidelity"]["val_clean_nested_f1_compact_fp16_roundtrip"]
+
+    eval_counts_path = out_root / "hard_carry_seed42" / "paired_sentence_counts_eval_only.json.gz"
+    assert eval_counts_path.is_file()
+    with gzip.open(eval_counts_path, "rt", encoding="utf-8") as gz:
+        ec = json.load(gz)
+    assert "test_clean" in ec
+    assert "test_deoverlap_keep_mask_conservative" in ec
+    assert "test_deoverlap_keep_mask_extended" in ec
