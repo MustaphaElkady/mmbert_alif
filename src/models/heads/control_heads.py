@@ -987,7 +987,16 @@ def build_pilot_ner_head(
             readout_mode=str(cfg["readout_mode"]),
             static_threshold=bool(cfg["static_threshold"]),
         )
-        return head, {"arm_name": arm_name, **cfg, **pinfo}
+        return head, {
+            "arm_name": arm_name,
+            "arm_category": (
+                "proposed_spiking_arm"
+                if arm_name == "hard_carry"
+                else "parameter_matched_ablation"
+            ),
+            **cfg,
+            **pinfo,
+        }
 
     if arm_name == "linear_focal":
         head = LinearFocalNERHead(
@@ -999,7 +1008,12 @@ def build_pilot_ner_head(
             focal_gamma=focal_gamma,
         )
         pinfo = count_effective_active_params(head)
-        return head, {"arm_name": arm_name, **pinfo}
+        return head, {
+            "arm_name": arm_name,
+            "arm_category": "low_capacity_baseline",
+            "is_parameter_matched": False,
+            **pinfo,
+        }
 
     if arm_name == "mlp_matched":
         mh = find_matched_mlp_ner_hidden_dim(target_p, input_dim, fused_dim, num_labels)
@@ -1014,7 +1028,13 @@ def build_pilot_ner_head(
             focal_gamma=focal_gamma,
         )
         pinfo = count_effective_active_params(head)
-        return head, {"arm_name": arm_name, "mlp_hidden_dim": mh, **pinfo}
+        return head, {
+            "arm_name": arm_name,
+            "arm_category": "parameter_matched_conventional_control",
+            "is_parameter_matched": True,
+            "mlp_hidden_dim": mh,
+            **pinfo,
+        }
 
     if arm_name == "dual_gru_matched":
         gh = find_matched_gru_hidden_dim(target_p, input_dim, fused_dim, task_type="ner", num_labels=num_labels)
@@ -1029,7 +1049,13 @@ def build_pilot_ner_head(
             focal_gamma=focal_gamma,
         )
         pinfo = count_effective_active_params(head)
-        return head, {"arm_name": arm_name, "gru_hidden_dim": gh, **pinfo}
+        return head, {
+            "arm_name": arm_name,
+            "arm_category": "parameter_matched_conventional_control",
+            "is_parameter_matched": True,
+            "gru_hidden_dim": gh,
+            **pinfo,
+        }
 
     if arm_name == "dual_lstm_matched":
         lh = find_matched_lstm_hidden_dim(target_p, input_dim, fused_dim, num_labels)
@@ -1044,7 +1070,13 @@ def build_pilot_ner_head(
             focal_gamma=focal_gamma,
         )
         pinfo = count_effective_active_params(head)
-        return head, {"arm_name": arm_name, "lstm_hidden_dim": lh, **pinfo}
+        return head, {
+            "arm_name": arm_name,
+            "arm_category": "parameter_matched_conventional_control",
+            "is_parameter_matched": True,
+            "lstm_hidden_dim": lh,
+            **pinfo,
+        }
 
     if arm_name == "self_attn_matched":
         n_heads = 8 if input_dim >= 256 else 4
@@ -1061,6 +1093,13 @@ def build_pilot_ner_head(
             focal_gamma=focal_gamma,
         )
         pinfo = count_effective_active_params(head)
-        return head, {"arm_name": arm_name, "attn_dim": ad, "num_heads": n_heads, **pinfo}
+        return head, {
+            "arm_name": arm_name,
+            "arm_category": "parameter_matched_conventional_control",
+            "is_parameter_matched": True,
+            "attn_dim": ad,
+            "num_heads": n_heads,
+            **pinfo,
+        }
 
     raise ValueError(f"Unknown pilot NER arm '{arm_name}'.")

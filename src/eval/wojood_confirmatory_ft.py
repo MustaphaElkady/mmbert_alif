@@ -1,16 +1,14 @@
-"""Confirmatory Full Fine-Tuning Runner for Wojood 1.1 Nested NER (Stage 1 Protocol).
+"""Confirmatory Full Fine-Tuning Runner for Wojood 1.1 Nested NER (v2 Protocol).
 
-Compares `hard_carry`, `soft_carry`, `dual_gru_matched`, `linear_focal` (and optional
-`dual_lstm_matched`) under strictly unified conditions:
-- Identical Focal BCE loss (`pos_weight=2.0, focal_gamma=1.0`) for ALL heads including Linear
-- Identical `mmBERT-base` backbone (embeddings frozen: 196.6M; 22 encoder layers trainable: 110.6M)
-- Identical AdamW optimizer, differential LR (`lr=2e-5` backbone, `head_lr=2e-4` head), warmup,
-  batch size, gradient accumulation, and epoch budget
-- Best-epoch selection strictly on clean validation (`val.csv`); held-out `test.csv` is NEVER
-  touched unless `--open_test_set True` is explicitly passed after locking all hyperparameters
-- Zero-disk best-checkpoint retention in CPU RAM + optional compact FP16 HF Hub backup
-- Exports paired per-sentence `(sentence_id, tp, fp, fn, inner_tp, inner_fp, inner_fn)` into
-  `paired_sentence_counts.json.gz` for exact Stage-0 equal-seed & hierarchical Multi-Bootstrap!
+Compares five arms under strictly unified loss & optimization conditions:
+- Proposed spiking arm: `hard_carry` (1,357,867 head params)
+- Parameter-matched continuous ablation: `soft_carry` (1,357,867 head params)
+- Parameter-matched conventional controls: `dual_gru_matched` (1,363,734), `dual_lstm_matched` (1,362,794)
+- Low-capacity baseline (NOT parameter-matched): `linear_focal` (32,298 head params)
+
+Evaluation outputs BOTH official split results AND strictly de-overlapped results under
+BOTH normalization policies (`conservative` and `extended`), while keeping `test.csv`
+closed unless explicitly enabled after protocol lock.
 """
 
 from __future__ import annotations
@@ -48,6 +46,7 @@ from src.data.wojood_loader import (
     wojood_collate_fn,
 )
 from src.eval.arabic_robustness import perturb_wojood_examples
+from src.eval.wojood_data_manifest import compute_deoverlap_masks
 from src.metrics.arabic_metrics import (
     compute_ece,
     compute_ner_metrics,
@@ -217,6 +216,38 @@ def _count_model_param_breakdown(model: MmBertStage2Model) -> Dict[str, int]:
     }
 
 
+def _metrics_from_masked_counts(paired_counts: Dict[str, Any], keep_mask: Sequence[bool]) -> Dict[str, Any]:
+    """Compute exact Micro-F1 & Inner Micro-F1 on a boolean subset mask (e.g. de-overlapped split)."""
+    m = np.asarray(keep_mask, dtype=bool)
+    tp = int(np.asarray(paired_counts["tp"])[m].sum())
+    fp = int(np.asarray(paired_counts["fp"])[m].sum())
+    fn = int(np.asarray(paired_counts["fn"])[m].sum())
+    itp = int(np.asarray(paired_counts["inner_tp"])[m].sum())
+    ifp = int(np.asarray(paired_counts["inner_fp"])[m].sum())
+    ifn = int(np.asarray(paired_counts["inner_fn"])[m].sum())
+
+    def _prf(t: int, f_p: int, f_n: int) -> Tuple[float, float, float]:
+        p = t / (t + f_p) if (t + f_p) > 0 else 0.0
+        r = t / (t + f_n) if (t + f_n) > 0 else 0.0
+        f1 = (2.0 * p * r / (p + r)) if (p + r) > 0 else 0.0
+        return round(p, 6), round(r, 6), round(f1, 6)
+
+    np_, nr, nf1 = _prf(tp, fp, fn)
+    ip, ir, if1 = _prf(itp, ifp, ifn)
+    return {
+        "n_sentences": int(m.sum()),
+        "nested_precision": np_,
+        "nested_recall": nr,
+        "nested_micro_f1": nf1,
+        "inner_nested_precision": ip,
+        "inner_nested_recall": ir,
+        "inner_nested_micro_f1": if1,
+        "tp": tp,
+        "fp": fp,
+        "fn": fn,
+    }
+
+
 def parse_confirmatory_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Confirmatory Full Fine-Tuning for Wojood 1.1 Nested NER")
     parser.add_argument("--arm", type=str, choices=list(ALLOWED_CONFIRMATORY_ARMS), required=True)
@@ -305,6 +336,15 @@ def run_confirmatory_ft(args: argparse.Namespace) -> Dict[str, Any]:
         train_ex = list(splits["train"])
         val_ex = list(splits["validation"])
         test_ex = list(splits.get("test", []))
+
+    # Compute strict normalized-text de-overlap masks under BOTH policies (conservative & extended)
+    orig_train_ex = list(train_ex)
+    deoverlap_cons = compute_deoverlap_masks(orig_train_ex, val_ex, test_ex, policy="conservative")
+    deoverlap_ext = compute_deoverlap_masks(orig_train_ex, val_ex, test_ex, policy="extended")
+    val_mask_cons = deoverlap_cons["validation"]["keep_mask"]
+    val_mask_ext = deoverlap_ext["validation"]["keep_mask"]
+    test_mask_cons = deoverlap_cons["test"]["keep_mask"]
+    test_mask_ext = deoverlap_ext["test"]["keep_mask"]
 
     # Optional deduplication of exact train sentences appearing in validation (never touching test!)
     orig_train_n = len(train_ex)
@@ -455,23 +495,88 @@ def run_confirmatory_ft(args: argparse.Namespace) -> Dict[str, Any]:
             )
         test_results = {"clean": test_clean, "noisy": test_noisy}
 
+    val_clean_deov_cons = {"normalization_policy": "conservative", **_metrics_from_masked_counts(val_clean_best["paired_counts"], val_mask_cons)}
+    val_clean_deov_ext = {"normalization_policy": "extended", **_metrics_from_masked_counts(val_clean_best["paired_counts"], val_mask_ext)}
+    val_noisy_deov_cons = {
+        k: {"normalization_policy": "conservative", **_metrics_from_masked_counts(v["paired_counts"], val_mask_cons)}
+        for k, v in val_noisy_best.items()
+    }
+    val_noisy_deov_ext = {
+        k: {"normalization_policy": "extended", **_metrics_from_masked_counts(v["paired_counts"], val_mask_ext)}
+        for k, v in val_noisy_best.items()
+    }
+    test_clean_deov_cons = (
+        {"normalization_policy": "conservative", **_metrics_from_masked_counts(test_results["clean"]["paired_counts"], test_mask_cons)}
+        if test_results is not None
+        else None
+    )
+    test_clean_deov_ext = (
+        {"normalization_policy": "extended", **_metrics_from_masked_counts(test_results["clean"]["paired_counts"], test_mask_ext)}
+        if test_results is not None
+        else None
+    )
+    test_noisy_deov_cons = (
+        {
+            k: {"normalization_policy": "conservative", **_metrics_from_masked_counts(v["paired_counts"], test_mask_cons)}
+            for k, v in test_results["noisy"].items()
+        }
+        if test_results is not None
+        else None
+    )
+    test_noisy_deov_ext = (
+        {
+            k: {"normalization_policy": "extended", **_metrics_from_masked_counts(v["paired_counts"], test_mask_ext)}
+            for k, v in test_results["noisy"].items()
+        }
+        if test_results is not None
+        else None
+    )
+
     summary = {
         "git_commit": _get_git_commit(),
         "arm": args.arm,
+        "arm_category": head_info.get("arm_category", "unknown"),
         "seed": args.seed,
         "best_epoch": best_epoch,
         "best_val_nested_f1": round(best_val_f1, 6),
         "orig_train_size": orig_train_n,
+        "dedup_train_against_val_flag": bool(args.dedup_train_against_val),
         "removed_train_val_dups": removed_train_dups,
         "effective_train_size": len(train_ex),
-        "val_size": len(val_ex),
+        "val_size_official": len(val_ex),
+        "val_size_deoverlapped_conservative": int(sum(val_mask_cons)),
+        "val_size_deoverlapped_extended": int(sum(val_mask_ext)),
+        "test_size_official": len(test_ex),
+        "test_size_deoverlapped_conservative": int(sum(test_mask_cons)),
+        "test_size_deoverlapped_extended": int(sum(test_mask_ext)),
         "test_opened": bool(args.open_test_set and test_ex),
+        "protocol_parity": {
+            "loss": f"FocalBCE(pos_weight={args.pos_weight}, focal_gamma={args.focal_gamma})",
+            "optimizer": f"AdamW(backbone_lr={args.lr}, head_lr={args.head_lr}, weight_decay={args.weight_decay})",
+            "effective_batch_size": int(args.batch_size) * int(grad_accum),
+            "epochs": epochs,
+            "pred_threshold": args.pred_threshold,
+            "model_selection_split": "validation_clean_only",
+            "evaluation_normalization_policies": ["official", "conservative", "extended"],
+        },
         "head_info": head_info,
         "param_breakdown": param_breakdown,
-        "val_clean_metrics": val_clean_best["metrics"],
-        "val_noisy_metrics": {k: v["metrics"] for k, v in val_noisy_best.items()},
-        "test_clean_metrics": test_results["clean"]["metrics"] if test_results else None,
-        "test_noisy_metrics": {k: v["metrics"] for k, v in test_results["noisy"].items()} if test_results else None,
+        "val_clean_metrics": {"evaluation_policy": "official", **val_clean_best["metrics"]},
+        "val_clean_deoverlapped_conservative_metrics": val_clean_deov_cons,
+        "val_clean_deoverlapped_extended_metrics": val_clean_deov_ext,
+        "val_noisy_metrics": {k: {"evaluation_policy": "official", **v["metrics"]} for k, v in val_noisy_best.items()},
+        "val_noisy_deoverlapped_conservative_metrics": val_noisy_deov_cons,
+        "val_noisy_deoverlapped_extended_metrics": val_noisy_deov_ext,
+        "test_clean_metrics": ({"evaluation_policy": "official", **test_results["clean"]["metrics"]} if test_results else None),
+        "test_clean_deoverlapped_conservative_metrics": test_clean_deov_cons,
+        "test_clean_deoverlapped_extended_metrics": test_clean_deov_ext,
+        "test_noisy_metrics": (
+            {k: {"evaluation_policy": "official", **v["metrics"]} for k, v in test_results["noisy"].items()}
+            if test_results
+            else None
+        ),
+        "test_noisy_deoverlapped_conservative_metrics": test_noisy_deov_cons,
+        "test_noisy_deoverlapped_extended_metrics": test_noisy_deov_ext,
         "history": history,
         "total_elapsed_sec": round(time.perf_counter() - t_total, 2),
     }
@@ -481,11 +586,16 @@ def run_confirmatory_ft(args: argparse.Namespace) -> Dict[str, Any]:
 
     counts_payload: Dict[str, Any] = {
         "arm": args.arm,
+        "arm_category": head_info.get("arm_category", "unknown"),
         "train_seed": args.seed,
+        "val_deoverlap_keep_mask_conservative": val_mask_cons,
+        "val_deoverlap_keep_mask_extended": val_mask_ext,
         "val_clean": val_clean_best["paired_counts"],
         "val_noisy": {k: v["paired_counts"] for k, v in val_noisy_best.items()},
     }
     if test_results is not None:
+        counts_payload["test_deoverlap_keep_mask_conservative"] = test_mask_cons
+        counts_payload["test_deoverlap_keep_mask_extended"] = test_mask_ext
         counts_payload["test_clean"] = test_results["clean"]["paired_counts"]
         counts_payload["test_noisy"] = {k: v["paired_counts"] for k, v in test_results["noisy"].items()}
 
