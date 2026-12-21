@@ -1,0 +1,774 @@
+{
+  "nested_f1_p20": {
+    "official": {
+      "hard_carry_vs_soft_carry": {
+        "obs": 0.016,
+        "per_seed": [
+          0.403,
+          0.312,
+          -0.666
+        ],
+        "sent_ci": [
+          -0.244,
+          0.278
+        ],
+        "sent_verdict": "PRACTICAL_EQUIVALENCE",
+        "hier_ci": [
+          -0.74,
+          0.651
+        ],
+        "hier_verdict": "INCONCLUSIVE"
+      },
+      "hard_carry_vs_dual_gru_matched": {
+        "obs": 1.101,
+        "per_seed": [
+          1.775,
+          1.777,
+          -0.248
+        ],
+        "sent_ci": [
+          0.845,
+          1.368
+        ],
+        "sent_verdict": "A_SUPERIOR",
+        "hier_ci": [
+          -0.155,
+          2.135
+        ],
+        "hier_verdict": "INCONCLUSIVE"
+      },
+      "hard_carry_vs_dual_lstm_matched": {
+        "obs": 1.608,
+        "per_seed": [
+          2.674,
+          1.875,
+          0.277
+        ],
+        "sent_ci": [
+          1.349,
+          1.875
+        ],
+        "sent_verdict": "A_SUPERIOR",
+        "hier_ci": [
+          0.384,
+          2.702
+        ],
+        "hier_verdict": "INCONCLUSIVE"
+      },
+      "hard_carry_vs_linear_focal": {
+        "obs": 1.737,
+        "per_seed": [
+          2.418,
+          2.35,
+          0.444
+        ],
+        "sent_ci": [
+          1.441,
+          2.027
+        ],
+        "sent_verdict": "A_SUPERIOR",
+        "hier_ci": [
+          0.516,
+          2.753
+        ],
+        "hier_verdict": "A_SUPERIOR"
+      },
+      "soft_carry_vs_dual_gru_matched": {
+        "obs": 1.085,
+        "per_seed": [
+          1.372,
+          1.465,
+          0.418
+        ],
+        "sent_ci": [
+          0.83,
+          1.365
+        ],
+        "sent_verdict": "A_SUPERIOR",
+        "hier_ci": [
+          0.343,
+          1.814
+        ],
+        "hier_verdict": "INCONCLUSIVE"
+      },
+      "soft_carry_vs_dual_lstm_matched": {
+        "obs": 1.592,
+        "per_seed": [
+          2.271,
+          1.562,
+          0.943
+        ],
+        "sent_ci": [
+          1.33,
+          1.877
+        ],
+        "sent_verdict": "A_SUPERIOR",
+        "hier_ci": [
+          0.84,
+          2.399
+        ],
+        "hier_verdict": "A_SUPERIOR"
+      },
+      "soft_carry_vs_linear_focal": {
+        "obs": 1.721,
+        "per_seed": [
+          2.015,
+          2.037,
+          1.11
+        ],
+        "sent_ci": [
+          1.444,
+          2.011
+        ],
+        "sent_verdict": "A_SUPERIOR",
+        "hier_ci": [
+          1.027,
+          2.413
+        ],
+        "hier_verdict": "A_SUPERIOR"
+      }
+    },
+    "conservative": {
+      "hard_carry_vs_soft_carry": {
+        "obs": 0.017,
+        "per_seed": [
+          0.384,
+          0.319,
+          -0.652
+        ],
+        "sent_ci": [
+          -0.237,
+          0.27
+        ],
+        "sent_verdict": "PRACTICAL_EQUIVALENCE",
+        "hier_ci": [
+          -0.704,
+          0.663
+        ],
+        "hier_verdict": "INCONCLUSIVE"
+      },
+      "hard_carry_vs_dual_gru_matched": {
+        "obs": 1.078,
+        "per_seed": [
+          1.769,
+          1.719,
+          -0.256
+        ],
+        "sent_ci": [
+          0.797,
+          1.338
+        ],
+        "sent_verdict": "A_SUPERIOR",
+        "hier_ci": [
+          -0.189,
+          2.126
+        ],
+        "hier_verdict": "INCONCLUSIVE"
+      },
+      "hard_carry_vs_dual_lstm_matched": {
+        "obs": 1.591,
+        "per_seed": [
+          2.657,
+          1.798,
+          0.317
+        ],
+        "sent_ci": [
+          1.328,
+          1.86
+        ],
+        "sent_verdict": "A_SUPERIOR",
+        "hier_ci": [
+          0.429,
+          2.727
+        ],
+        "hier_verdict": "INCONCLUSIVE"
+      },
+      "hard_carry_vs_linear_focal": {
+        "obs": 1.731,
+        "per_seed": [
+          2.406,
+          2.324,
+          0.462
+        ],
+        "sent_ci": [
+          1.444,
+          2.012
+        ],
+        "sent_verdict": "A_SUPERIOR",
+        "hier_ci": [
+          0.531,
+          2.718
+        ],
+        "hier_verdict": "A_SUPERIOR"
+      },
+      "soft_carry_vs_dual_gru_matched": {
+        "obs": 1.061,
+        "per_seed": [
+          1.385,
+          1.4,
+          0.397
+        ],
+        "sent_ci": [
+          0.771,
+          1.342
+        ],
+        "sent_verdict": "A_SUPERIOR",
+        "hier_ci": [
+          0.268,
+          1.812
+        ],
+        "hier_verdict": "INCONCLUSIVE"
+      },
+      "soft_carry_vs_dual_lstm_matched": {
+        "obs": 1.574,
+        "per_seed": [
+          2.272,
+          1.479,
+          0.97
+        ],
+        "sent_ci": [
+          1.283,
+          1.858
+        ],
+        "sent_verdict": "A_SUPERIOR",
+        "hier_ci": [
+          0.815,
+          2.443
+        ],
+        "hier_verdict": "A_SUPERIOR"
+      },
+      "soft_carry_vs_linear_focal": {
+        "obs": 1.714,
+        "per_seed": [
+          2.021,
+          2.005,
+          1.115
+        ],
+        "sent_ci": [
+          1.417,
+          2.012
+        ],
+        "sent_verdict": "A_SUPERIOR",
+        "hier_ci": [
+          0.971,
+          2.374
+        ],
+        "hier_verdict": "A_SUPERIOR"
+      }
+    },
+    "extended": {
+      "hard_carry_vs_soft_carry": {
+        "obs": 0.01,
+        "per_seed": [
+          0.375,
+          0.309,
+          -0.655
+        ],
+        "sent_ci": [
+          -0.245,
+          0.264
+        ],
+        "sent_verdict": "PRACTICAL_EQUIVALENCE",
+        "hier_ci": [
+          -0.681,
+          0.66
+        ],
+        "hier_verdict": "INCONCLUSIVE"
+      },
+      "hard_carry_vs_dual_gru_matched": {
+        "obs": 1.067,
+        "per_seed": [
+          1.759,
+          1.705,
+          -0.264
+        ],
+        "sent_ci": [
+          0.79,
+          1.329
+        ],
+        "sent_verdict": "A_SUPERIOR",
+        "hier_ci": [
+          -0.073,
+          2.111
+        ],
+        "hier_verdict": "INCONCLUSIVE"
+      },
+      "hard_carry_vs_dual_lstm_matched": {
+        "obs": 1.584,
+        "per_seed": [
+          2.654,
+          1.784,
+          0.314
+        ],
+        "sent_ci": [
+          1.336,
+          1.838
+        ],
+        "sent_verdict": "A_SUPERIOR",
+        "hier_ci": [
+          0.397,
+          2.659
+        ],
+        "hier_verdict": "INCONCLUSIVE"
+      },
+      "hard_carry_vs_linear_focal": {
+        "obs": 1.72,
+        "per_seed": [
+          2.403,
+          2.306,
+          0.451
+        ],
+        "sent_ci": [
+          1.435,
+          2.009
+        ],
+        "sent_verdict": "A_SUPERIOR",
+        "hier_ci": [
+          0.597,
+          2.692
+        ],
+        "hier_verdict": "A_SUPERIOR"
+      },
+      "soft_carry_vs_dual_gru_matched": {
+        "obs": 1.057,
+        "per_seed": [
+          1.384,
+          1.397,
+          0.391
+        ],
+        "sent_ci": [
+          0.775,
+          1.34
+        ],
+        "sent_verdict": "A_SUPERIOR",
+        "hier_ci": [
+          0.326,
+          1.773
+        ],
+        "hier_verdict": "INCONCLUSIVE"
+      },
+      "soft_carry_vs_dual_lstm_matched": {
+        "obs": 1.574,
+        "per_seed": [
+          2.278,
+          1.476,
+          0.968
+        ],
+        "sent_ci": [
+          1.299,
+          1.858
+        ],
+        "sent_verdict": "A_SUPERIOR",
+        "hier_ci": [
+          0.831,
+          2.395
+        ],
+        "hier_verdict": "A_SUPERIOR"
+      },
+      "soft_carry_vs_linear_focal": {
+        "obs": 1.71,
+        "per_seed": [
+          2.027,
+          1.998,
+          1.105
+        ],
+        "sent_ci": [
+          1.418,
+          1.996
+        ],
+        "sent_verdict": "A_SUPERIOR",
+        "hier_ci": [
+          1.035,
+          2.348
+        ],
+        "hier_verdict": "A_SUPERIOR"
+      }
+    }
+  },
+  "inner_f1_p20": {
+    "official": {
+      "hard_carry_vs_soft_carry": {
+        "obs": 0.081,
+        "per_seed": [
+          0.505,
+          0.576,
+          -0.84
+        ],
+        "sent_ci": [
+          -0.507,
+          0.648
+        ],
+        "sent_verdict": "INCONCLUSIVE",
+        "hier_ci": [
+          -1.362,
+          1.396
+        ],
+        "hier_verdict": "INCONCLUSIVE"
+      },
+      "hard_carry_vs_dual_gru_matched": {
+        "obs": 2.208,
+        "per_seed": [
+          3.241,
+          4.065,
+          -0.682
+        ],
+        "sent_ci": [
+          1.576,
+          2.832
+        ],
+        "sent_verdict": "A_SUPERIOR",
+        "hier_ci": [
+          -0.885,
+          4.528
+        ],
+        "hier_verdict": "INCONCLUSIVE"
+      },
+      "hard_carry_vs_dual_lstm_matched": {
+        "obs": 1.522,
+        "per_seed": [
+          1.945,
+          1.581,
+          1.039
+        ],
+        "sent_ci": [
+          0.947,
+          2.132
+        ],
+        "sent_verdict": "A_SUPERIOR",
+        "hier_ci": [
+          0.237,
+          2.751
+        ],
+        "hier_verdict": "INCONCLUSIVE"
+      },
+      "hard_carry_vs_linear_focal": {
+        "obs": 3.997,
+        "per_seed": [
+          3.591,
+          5.27,
+          3.13
+        ],
+        "sent_ci": [
+          3.351,
+          4.675
+        ],
+        "sent_verdict": "A_SUPERIOR",
+        "hier_ci": [
+          2.463,
+          5.847
+        ],
+        "hier_verdict": "A_SUPERIOR"
+      },
+      "soft_carry_vs_dual_gru_matched": {
+        "obs": 2.128,
+        "per_seed": [
+          2.736,
+          3.489,
+          0.158
+        ],
+        "sent_ci": [
+          1.505,
+          2.786
+        ],
+        "sent_verdict": "A_SUPERIOR",
+        "hier_ci": [
+          -0.052,
+          4.041
+        ],
+        "hier_verdict": "INCONCLUSIVE"
+      },
+      "soft_carry_vs_dual_lstm_matched": {
+        "obs": 1.441,
+        "per_seed": [
+          1.44,
+          1.005,
+          1.879
+        ],
+        "sent_ci": [
+          0.817,
+          2.083
+        ],
+        "sent_verdict": "A_SUPERIOR",
+        "hier_ci": [
+          0.188,
+          2.749
+        ],
+        "hier_verdict": "INCONCLUSIVE"
+      },
+      "soft_carry_vs_linear_focal": {
+        "obs": 3.916,
+        "per_seed": [
+          3.085,
+          4.694,
+          3.97
+        ],
+        "sent_ci": [
+          3.281,
+          4.59
+        ],
+        "sent_verdict": "A_SUPERIOR",
+        "hier_ci": [
+          2.694,
+          5.258
+        ],
+        "hier_verdict": "A_SUPERIOR"
+      }
+    },
+    "conservative": {
+      "hard_carry_vs_soft_carry": {
+        "obs": 0.094,
+        "per_seed": [
+          0.521,
+          0.597,
+          -0.835
+        ],
+        "sent_ci": [
+          -0.473,
+          0.682
+        ],
+        "sent_verdict": "INCONCLUSIVE",
+        "hier_ci": [
+          -1.393,
+          1.409
+        ],
+        "hier_verdict": "INCONCLUSIVE"
+      },
+      "hard_carry_vs_dual_gru_matched": {
+        "obs": 2.239,
+        "per_seed": [
+          3.327,
+          4.072,
+          -0.682
+        ],
+        "sent_ci": [
+          1.581,
+          2.87
+        ],
+        "sent_verdict": "A_SUPERIOR",
+        "hier_ci": [
+          -0.692,
+          4.612
+        ],
+        "hier_verdict": "INCONCLUSIVE"
+      },
+      "hard_carry_vs_dual_lstm_matched": {
+        "obs": 1.547,
+        "per_seed": [
+          1.995,
+          1.527,
+          1.12
+        ],
+        "sent_ci": [
+          0.941,
+          2.176
+        ],
+        "sent_verdict": "A_SUPERIOR",
+        "hier_ci": [
+          0.208,
+          2.864
+        ],
+        "hier_verdict": "INCONCLUSIVE"
+      },
+      "hard_carry_vs_linear_focal": {
+        "obs": 4.057,
+        "per_seed": [
+          3.662,
+          5.295,
+          3.215
+        ],
+        "sent_ci": [
+          3.349,
+          4.77
+        ],
+        "sent_verdict": "A_SUPERIOR",
+        "hier_ci": [
+          2.48,
+          5.828
+        ],
+        "hier_verdict": "A_SUPERIOR"
+      },
+      "soft_carry_vs_dual_gru_matched": {
+        "obs": 2.145,
+        "per_seed": [
+          2.807,
+          3.475,
+          0.153
+        ],
+        "sent_ci": [
+          1.516,
+          2.828
+        ],
+        "sent_verdict": "A_SUPERIOR",
+        "hier_ci": [
+          0.045,
+          4.05
+        ],
+        "hier_verdict": "INCONCLUSIVE"
+      },
+      "soft_carry_vs_dual_lstm_matched": {
+        "obs": 1.453,
+        "per_seed": [
+          1.474,
+          0.93,
+          1.955
+        ],
+        "sent_ci": [
+          0.816,
+          2.112
+        ],
+        "sent_verdict": "A_SUPERIOR",
+        "hier_ci": [
+          0.105,
+          2.842
+        ],
+        "hier_verdict": "INCONCLUSIVE"
+      },
+      "soft_carry_vs_linear_focal": {
+        "obs": 3.963,
+        "per_seed": [
+          3.142,
+          4.698,
+          4.049
+        ],
+        "sent_ci": [
+          3.297,
+          4.664
+        ],
+        "sent_verdict": "A_SUPERIOR",
+        "hier_ci": [
+          2.663,
+          5.338
+        ],
+        "hier_verdict": "A_SUPERIOR"
+      }
+    },
+    "extended": {
+      "hard_carry_vs_soft_carry": {
+        "obs": 0.103,
+        "per_seed": [
+          0.546,
+          0.568,
+          -0.805
+        ],
+        "sent_ci": [
+          -0.484,
+          0.702
+        ],
+        "sent_verdict": "INCONCLUSIVE",
+        "hier_ci": [
+          -1.326,
+          1.445
+        ],
+        "hier_verdict": "INCONCLUSIVE"
+      },
+      "hard_carry_vs_dual_gru_matched": {
+        "obs": 2.203,
+        "per_seed": [
+          3.278,
+          4.023,
+          -0.69
+        ],
+        "sent_ci": [
+          1.553,
+          2.846
+        ],
+        "sent_verdict": "A_SUPERIOR",
+        "hier_ci": [
+          -0.69,
+          4.51
+        ],
+        "hier_verdict": "INCONCLUSIVE"
+      },
+      "hard_carry_vs_dual_lstm_matched": {
+        "obs": 1.522,
+        "per_seed": [
+          1.967,
+          1.476,
+          1.122
+        ],
+        "sent_ci": [
+          0.93,
+          2.099
+        ],
+        "sent_verdict": "A_SUPERIOR",
+        "hier_ci": [
+          0.273,
+          2.766
+        ],
+        "hier_verdict": "INCONCLUSIVE"
+      },
+      "hard_carry_vs_linear_focal": {
+        "obs": 4.029,
+        "per_seed": [
+          3.627,
+          5.239,
+          3.22
+        ],
+        "sent_ci": [
+          3.359,
+          4.716
+        ],
+        "sent_verdict": "A_SUPERIOR",
+        "hier_ci": [
+          2.469,
+          5.72
+        ],
+        "hier_verdict": "A_SUPERIOR"
+      },
+      "soft_carry_vs_dual_gru_matched": {
+        "obs": 2.101,
+        "per_seed": [
+          2.732,
+          3.455,
+          0.115
+        ],
+        "sent_ci": [
+          1.42,
+          2.797
+        ],
+        "sent_verdict": "A_SUPERIOR",
+        "hier_ci": [
+          0.105,
+          4.013
+        ],
+        "hier_verdict": "INCONCLUSIVE"
+      },
+      "soft_carry_vs_dual_lstm_matched": {
+        "obs": 1.419,
+        "per_seed": [
+          1.422,
+          0.908,
+          1.927
+        ],
+        "sent_ci": [
+          0.784,
+          2.057
+        ],
+        "sent_verdict": "A_SUPERIOR",
+        "hier_ci": [
+          -0.031,
+          2.793
+        ],
+        "hier_verdict": "INCONCLUSIVE"
+      },
+      "soft_carry_vs_linear_focal": {
+        "obs": 3.926,
+        "per_seed": [
+          3.081,
+          4.671,
+          4.026
+        ],
+        "sent_ci": [
+          3.256,
+          4.593
+        ],
+        "sent_verdict": "A_SUPERIOR",
+        "hier_ci": [
+          2.598,
+          5.246
+        ],
+        "hier_verdict": "A_SUPERIOR"
+      }
+    }
+  }
+}

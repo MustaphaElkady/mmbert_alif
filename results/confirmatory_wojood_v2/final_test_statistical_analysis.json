@@ -1,0 +1,1783 @@
+{
+  "split": "test",
+  "counts_filename": "paired_sentence_counts_eval_only.json.gz",
+  "dataset_composite_sha256": "9661c7a0ac882d895284a290899f1416c972f5b0a7cd6f9f916b2ea5d243ac85",
+  "delta_margin_pts": 0.5,
+  "n_bootstrap": 2000,
+  "arm_summaries": {
+    "nested_f1": {
+      "official": {
+        "hard_carry": {
+          "n_sentences": 6606,
+          "clean_mean": 91.8923,
+          "clean_std": 0.0968,
+          "clean_per_seed": [
+            91.9931,
+            91.8839,
+            91.8
+          ],
+          "noisy_p20_mean": 70.0109,
+          "noisy_p20_std": 0.7224,
+          "noisy_p20_per_seed": [
+            70.5999,
+            70.2279,
+            69.2049
+          ],
+          "drop_mean": -21.8815,
+          "drop_per_seed": [
+            -21.3932,
+            -21.656,
+            -22.5952
+          ]
+        },
+        "soft_carry": {
+          "n_sentences": 6606,
+          "clean_mean": 92.0839,
+          "clean_std": 0.1067,
+          "clean_per_seed": [
+            92.1909,
+            91.9776,
+            92.0833
+          ],
+          "noisy_p20_mean": 70.214,
+          "noisy_p20_std": 0.3449,
+          "noisy_p20_per_seed": [
+            70.5985,
+            69.9317,
+            70.1119
+          ],
+          "drop_mean": -21.8699,
+          "drop_per_seed": [
+            -21.5924,
+            -22.0459,
+            -21.9714
+          ]
+        },
+        "dual_gru_matched": {
+          "n_sentences": 6606,
+          "clean_mean": 92.0253,
+          "clean_std": 0.0351,
+          "clean_per_seed": [
+            92.0658,
+            92.0036,
+            92.0066
+          ],
+          "noisy_p20_mean": 69.0447,
+          "noisy_p20_std": 0.5405,
+          "noisy_p20_per_seed": [
+            68.8733,
+            68.6106,
+            69.6501
+          ],
+          "drop_mean": -22.9806,
+          "drop_per_seed": [
+            -23.1924,
+            -23.393,
+            -22.3565
+          ]
+        },
+        "dual_lstm_matched": {
+          "n_sentences": 6606,
+          "clean_mean": 91.9342,
+          "clean_std": 0.0404,
+          "clean_per_seed": [
+            91.8981,
+            91.9779,
+            91.9265
+          ],
+          "noisy_p20_mean": 68.3206,
+          "noisy_p20_std": 0.4399,
+          "noisy_p20_per_seed": [
+            67.8127,
+            68.5697,
+            68.5794
+          ],
+          "drop_mean": -23.6136,
+          "drop_per_seed": [
+            -24.0854,
+            -23.4082,
+            -23.3471
+          ]
+        },
+        "linear_focal": {
+          "n_sentences": 6606,
+          "clean_mean": 91.8637,
+          "clean_std": 0.0245,
+          "clean_per_seed": [
+            91.8364,
+            91.871,
+            91.8838
+          ],
+          "noisy_p20_mean": 68.2433,
+          "noisy_p20_std": 0.3279,
+          "noisy_p20_per_seed": [
+            68.1403,
+            67.9793,
+            68.6103
+          ],
+          "drop_mean": -23.6204,
+          "drop_per_seed": [
+            -23.6961,
+            -23.8917,
+            -23.2735
+          ]
+        }
+      },
+      "conservative": {
+        "hard_carry": {
+          "n_sentences": 6262,
+          "clean_mean": 91.8088,
+          "clean_std": 0.1012,
+          "clean_per_seed": [
+            91.9132,
+            91.8021,
+            91.7112
+          ],
+          "noisy_p20_mean": 69.9441,
+          "noisy_p20_std": 0.7144,
+          "noisy_p20_per_seed": [
+            70.5254,
+            70.1602,
+            69.1466
+          ],
+          "drop_mean": -21.8648,
+          "drop_per_seed": [
+            -21.3878,
+            -21.6419,
+            -22.5646
+          ]
+        },
+        "soft_carry": {
+          "n_sentences": 6262,
+          "clean_mean": 91.9958,
+          "clean_std": 0.104,
+          "clean_per_seed": [
+            92.0996,
+            91.8917,
+            91.9962
+          ],
+          "noisy_p20_mean": 70.1457,
+          "noisy_p20_std": 0.362,
+          "noisy_p20_per_seed": [
+            70.5469,
+            69.8435,
+            70.0468
+          ],
+          "drop_mean": -21.8501,
+          "drop_per_seed": [
+            -21.5527,
+            -22.0483,
+            -21.9494
+          ]
+        },
+        "dual_gru_matched": {
+          "n_sentences": 6262,
+          "clean_mean": 91.9333,
+          "clean_std": 0.0391,
+          "clean_per_seed": [
+            91.9784,
+            91.9095,
+            91.9121
+          ],
+          "noisy_p20_mean": 68.9881,
+          "noisy_p20_std": 0.554,
+          "noisy_p20_per_seed": [
+            68.8117,
+            68.5438,
+            69.6089
+          ],
+          "drop_mean": -22.9452,
+          "drop_per_seed": [
+            -23.1667,
+            -23.3658,
+            -22.3032
+          ]
+        },
+        "dual_lstm_matched": {
+          "n_sentences": 6262,
+          "clean_mean": 91.8396,
+          "clean_std": 0.037,
+          "clean_per_seed": [
+            91.8078,
+            91.8802,
+            91.8308
+          ],
+          "noisy_p20_mean": 68.2337,
+          "noisy_p20_std": 0.4614,
+          "noisy_p20_per_seed": [
+            67.701,
+            68.4928,
+            68.5074
+          ],
+          "drop_mean": -23.6059,
+          "drop_per_seed": [
+            -24.1067,
+            -23.3874,
+            -23.3235
+          ]
+        },
+        "linear_focal": {
+          "n_sentences": 6262,
+          "clean_mean": 91.7745,
+          "clean_std": 0.0191,
+          "clean_per_seed": [
+            91.7532,
+            91.7804,
+            91.79
+          ],
+          "noisy_p20_mean": 68.1703,
+          "noisy_p20_std": 0.3245,
+          "noisy_p20_per_seed": [
+            68.0956,
+            67.8896,
+            68.5256
+          ],
+          "drop_mean": -23.6042,
+          "drop_per_seed": [
+            -23.6576,
+            -23.8908,
+            -23.2643
+          ]
+        }
+      },
+      "extended": {
+        "hard_carry": {
+          "n_sentences": 6255,
+          "clean_mean": 91.8057,
+          "clean_std": 0.1013,
+          "clean_per_seed": [
+            91.9102,
+            91.799,
+            91.708
+          ],
+          "noisy_p20_mean": 69.9381,
+          "noisy_p20_std": 0.7134,
+          "noisy_p20_per_seed": [
+            70.5137,
+            70.1607,
+            69.14
+          ],
+          "drop_mean": -21.8676,
+          "drop_per_seed": [
+            -21.3966,
+            -21.6383,
+            -22.568
+          ]
+        },
+        "soft_carry": {
+          "n_sentences": 6255,
+          "clean_mean": 91.9929,
+          "clean_std": 0.1041,
+          "clean_per_seed": [
+            92.0968,
+            91.8887,
+            91.9933
+          ],
+          "noisy_p20_mean": 70.1416,
+          "noisy_p20_std": 0.3614,
+          "noisy_p20_per_seed": [
+            70.5415,
+            69.8383,
+            70.0451
+          ],
+          "drop_mean": -21.8513,
+          "drop_per_seed": [
+            -21.5553,
+            -22.0504,
+            -21.9482
+          ]
+        },
+        "dual_gru_matched": {
+          "n_sentences": 6255,
+          "clean_mean": 91.9303,
+          "clean_std": 0.0391,
+          "clean_per_seed": [
+            91.9754,
+            91.9065,
+            91.9091
+          ],
+          "noisy_p20_mean": 68.9841,
+          "noisy_p20_std": 0.5557,
+          "noisy_p20_per_seed": [
+            68.8072,
+            68.5383,
+            69.6067
+          ],
+          "drop_mean": -22.9463,
+          "drop_per_seed": [
+            -23.1683,
+            -23.3682,
+            -22.3024
+          ]
+        },
+        "dual_lstm_matched": {
+          "n_sentences": 6255,
+          "clean_mean": 91.8365,
+          "clean_std": 0.037,
+          "clean_per_seed": [
+            91.8047,
+            91.8771,
+            91.8278
+          ],
+          "noisy_p20_mean": 68.232,
+          "noisy_p20_std": 0.456,
+          "noisy_p20_per_seed": [
+            67.7055,
+            68.488,
+            68.5026
+          ],
+          "drop_mean": -23.6045,
+          "drop_per_seed": [
+            -24.0992,
+            -23.3891,
+            -23.3252
+          ]
+        },
+        "linear_focal": {
+          "n_sentences": 6255,
+          "clean_mean": 91.7714,
+          "clean_std": 0.019,
+          "clean_per_seed": [
+            91.7501,
+            91.7772,
+            91.7868
+          ],
+          "noisy_p20_mean": 68.1682,
+          "noisy_p20_std": 0.3302,
+          "noisy_p20_per_seed": [
+            68.093,
+            67.8821,
+            68.5296
+          ],
+          "drop_mean": -23.6031,
+          "drop_per_seed": [
+            -23.657,
+            -23.8951,
+            -23.2572
+          ]
+        }
+      }
+    },
+    "inner_f1": {
+      "official": {
+        "hard_carry": {
+          "n_sentences": 6606,
+          "clean_mean": 92.1451,
+          "clean_std": 0.3584,
+          "clean_per_seed": [
+            91.8997,
+            91.9791,
+            92.5564
+          ],
+          "noisy_p20_mean": 61.4809,
+          "noisy_p20_std": 0.5709,
+          "noisy_p20_per_seed": [
+            61.0985,
+            62.1371,
+            61.2071
+          ],
+          "drop_mean": -30.6642,
+          "drop_per_seed": [
+            -30.8012,
+            -29.842,
+            -31.3494
+          ]
+        },
+        "soft_carry": {
+          "n_sentences": 6606,
+          "clean_mean": 92.5705,
+          "clean_std": 0.0955,
+          "clean_per_seed": [
+            92.6616,
+            92.4712,
+            92.5786
+          ],
+          "noisy_p20_mean": 61.1373,
+          "noisy_p20_std": 0.5974,
+          "noisy_p20_per_seed": [
+            60.4944,
+            61.6754,
+            61.2421
+          ],
+          "drop_mean": -31.4332,
+          "drop_per_seed": [
+            -32.1673,
+            -30.7958,
+            -31.3364
+          ]
+        },
+        "dual_gru_matched": {
+          "n_sentences": 6606,
+          "clean_mean": 92.2428,
+          "clean_std": 0.1639,
+          "clean_per_seed": [
+            92.1916,
+            92.4262,
+            92.1106
+          ],
+          "noisy_p20_mean": 59.3087,
+          "noisy_p20_std": 1.5315,
+          "noisy_p20_per_seed": [
+            57.8325,
+            59.2036,
+            60.8901
+          ],
+          "drop_mean": -32.9341,
+          "drop_per_seed": [
+            -34.359,
+            -33.2226,
+            -31.2206
+          ]
+        },
+        "dual_lstm_matched": {
+          "n_sentences": 6606,
+          "clean_mean": 92.0974,
+          "clean_std": 0.0632,
+          "clean_per_seed": [
+            92.1221,
+            92.1446,
+            92.0256
+          ],
+          "noisy_p20_mean": 59.3545,
+          "noisy_p20_std": 1.8136,
+          "noisy_p20_per_seed": [
+            57.6723,
+            61.2758,
+            59.1153
+          ],
+          "drop_mean": -32.743,
+          "drop_per_seed": [
+            -34.4498,
+            -30.8689,
+            -32.9104
+          ]
+        },
+        "linear_focal": {
+          "n_sentences": 6606,
+          "clean_mean": 92.1784,
+          "clean_std": 0.1419,
+          "clean_per_seed": [
+            92.162,
+            92.0455,
+            92.3278
+          ],
+          "noisy_p20_mean": 57.4784,
+          "noisy_p20_std": 0.4655,
+          "noisy_p20_per_seed": [
+            57.2284,
+            57.1912,
+            58.0155
+          ],
+          "drop_mean": -34.7001,
+          "drop_per_seed": [
+            -34.9336,
+            -34.8542,
+            -34.3124
+          ]
+        }
+      },
+      "conservative": {
+        "hard_carry": {
+          "n_sentences": 6262,
+          "clean_mean": 92.0437,
+          "clean_std": 0.3655,
+          "clean_per_seed": [
+            91.7936,
+            91.8743,
+            92.4632
+          ],
+          "noisy_p20_mean": 61.309,
+          "noisy_p20_std": 0.5454,
+          "noisy_p20_per_seed": [
+            60.9533,
+            61.9369,
+            61.0368
+          ],
+          "drop_mean": -30.7347,
+          "drop_per_seed": [
+            -30.8403,
+            -29.9373,
+            -31.4264
+          ]
+        },
+        "soft_carry": {
+          "n_sentences": 6262,
+          "clean_mean": 92.4776,
+          "clean_std": 0.0974,
+          "clean_per_seed": [
+            92.5706,
+            92.3763,
+            92.4859
+          ],
+          "noisy_p20_mean": 60.9844,
+          "noisy_p20_std": 0.6144,
+          "noisy_p20_per_seed": [
+            60.3244,
+            61.5397,
+            61.0892
+          ],
+          "drop_mean": -31.4932,
+          "drop_per_seed": [
+            -32.2462,
+            -30.8366,
+            -31.3967
+          ]
+        },
+        "dual_gru_matched": {
+          "n_sentences": 6262,
+          "clean_mean": 92.138,
+          "clean_std": 0.1584,
+          "clean_per_seed": [
+            92.0912,
+            92.3145,
+            92.0083
+          ],
+          "noisy_p20_mean": 59.1376,
+          "noisy_p20_std": 1.5684,
+          "noisy_p20_per_seed": [
+            57.618,
+            59.0441,
+            60.7507
+          ],
+          "drop_mean": -33.0004,
+          "drop_per_seed": [
+            -34.4732,
+            -33.2704,
+            -31.2576
+          ]
+        },
+        "dual_lstm_matched": {
+          "n_sentences": 6262,
+          "clean_mean": 91.995,
+          "clean_std": 0.0646,
+          "clean_per_seed": [
+            92.0202,
+            92.0433,
+            91.9216
+          ],
+          "noisy_p20_mean": 59.1545,
+          "noisy_p20_std": 1.845,
+          "noisy_p20_per_seed": [
+            57.4531,
+            61.1156,
+            58.8948
+          ],
+          "drop_mean": -32.8405,
+          "drop_per_seed": [
+            -34.5671,
+            -30.9277,
+            -33.0267
+          ]
+        },
+        "linear_focal": {
+          "n_sentences": 6262,
+          "clean_mean": 92.0775,
+          "clean_std": 0.1449,
+          "clean_per_seed": [
+            92.0607,
+            91.9417,
+            92.23
+          ],
+          "noisy_p20_mean": 57.2854,
+          "noisy_p20_std": 0.4593,
+          "noisy_p20_per_seed": [
+            57.0492,
+            56.9923,
+            57.8148
+          ],
+          "drop_mean": -34.7921,
+          "drop_per_seed": [
+            -35.0115,
+            -34.9495,
+            -34.4152
+          ]
+        }
+      },
+      "extended": {
+        "hard_carry": {
+          "n_sentences": 6255,
+          "clean_mean": 92.0432,
+          "clean_std": 0.3663,
+          "clean_per_seed": [
+            91.7926,
+            91.8734,
+            92.4635
+          ],
+          "noisy_p20_mean": 61.3047,
+          "noisy_p20_std": 0.565,
+          "noisy_p20_per_seed": [
+            60.9415,
+            61.9557,
+            61.0169
+          ],
+          "drop_mean": -30.7385,
+          "drop_per_seed": [
+            -30.851,
+            -29.9178,
+            -31.4466
+          ]
+        },
+        "soft_carry": {
+          "n_sentences": 6255,
+          "clean_mean": 92.4779,
+          "clean_std": 0.0976,
+          "clean_per_seed": [
+            92.5711,
+            92.3764,
+            92.4862
+          ],
+          "noisy_p20_mean": 60.9782,
+          "noisy_p20_std": 0.6208,
+          "noisy_p20_per_seed": [
+            60.3077,
+            61.533,
+            61.0938
+          ],
+          "drop_mean": -31.4997,
+          "drop_per_seed": [
+            -32.2634,
+            -30.8434,
+            -31.3924
+          ]
+        },
+        "dual_gru_matched": {
+          "n_sentences": 6255,
+          "clean_mean": 92.1377,
+          "clean_std": 0.1587,
+          "clean_per_seed": [
+            92.0908,
+            92.3146,
+            92.0077
+          ],
+          "noisy_p20_mean": 59.1421,
+          "noisy_p20_std": 1.5695,
+          "noisy_p20_per_seed": [
+            57.6298,
+            59.0334,
+            60.7632
+          ],
+          "drop_mean": -32.9956,
+          "drop_per_seed": [
+            -34.461,
+            -33.2812,
+            -31.2445
+          ]
+        },
+        "dual_lstm_matched": {
+          "n_sentences": 6255,
+          "clean_mean": 91.9944,
+          "clean_std": 0.0648,
+          "clean_per_seed": [
+            92.0196,
+            92.0428,
+            91.9208
+          ],
+          "noisy_p20_mean": 59.1745,
+          "noisy_p20_std": 1.8169,
+          "noisy_p20_per_seed": [
+            57.5103,
+            61.1129,
+            58.9003
+          ],
+          "drop_mean": -32.8199,
+          "drop_per_seed": [
+            -34.5094,
+            -30.9299,
+            -33.0205
+          ]
+        },
+        "linear_focal": {
+          "n_sentences": 6255,
+          "clean_mean": 92.077,
+          "clean_std": 0.1451,
+          "clean_per_seed": [
+            92.0602,
+            91.941,
+            92.2298
+          ],
+          "noisy_p20_mean": 57.3003,
+          "noisy_p20_std": 0.471,
+          "noisy_p20_per_seed": [
+            57.0564,
+            57.0012,
+            57.8432
+          ],
+          "drop_mean": -34.7767,
+          "drop_per_seed": [
+            -35.0037,
+            -34.9398,
+            -34.3866
+          ]
+        }
+      }
+    }
+  },
+  "paired_comparisons": {
+    "nested_f1": {
+      "official": {
+        "hard_carry_vs_soft_carry": {
+          "n_sentences": 6606,
+          "obs_clean_delta_pts": -0.1916,
+          "obs_noisy_delta_pts": -0.2031,
+          "obs_interaction_D_pts": -0.0116,
+          "noisy_per_seed_pts": [
+            0.0014,
+            0.2962,
+            -0.9071
+          ],
+          "sentence_ci_noisy_pts": [
+            -0.368,
+            -0.0267
+          ],
+          "sentence_verdict": "PRACTICAL_EQUIVALENCE",
+          "hierarchical_ci_noisy_pts": [
+            -0.8793,
+            0.3921
+          ],
+          "hierarchical_verdict": "INCONCLUSIVE",
+          "hierarchical_ci_interaction_D_pts": [
+            -0.6803,
+            0.5537
+          ]
+        },
+        "hard_carry_vs_dual_gru_matched": {
+          "n_sentences": 6606,
+          "obs_clean_delta_pts": -0.133,
+          "obs_noisy_delta_pts": 0.9662,
+          "obs_interaction_D_pts": 1.0992,
+          "noisy_per_seed_pts": [
+            1.7266,
+            1.6173,
+            -0.4452
+          ],
+          "sentence_ci_noisy_pts": [
+            0.7822,
+            1.1593
+          ],
+          "sentence_verdict": "A_SUPERIOR",
+          "hierarchical_ci_noisy_pts": [
+            -0.3057,
+            1.9448
+          ],
+          "hierarchical_verdict": "INCONCLUSIVE",
+          "hierarchical_ci_interaction_D_pts": [
+            -0.1324,
+            2.0587
+          ]
+        },
+        "hard_carry_vs_dual_lstm_matched": {
+          "n_sentences": 6606,
+          "obs_clean_delta_pts": -0.0418,
+          "obs_noisy_delta_pts": 1.6903,
+          "obs_interaction_D_pts": 1.7321,
+          "noisy_per_seed_pts": [
+            2.7872,
+            1.6582,
+            0.6255
+          ],
+          "sentence_ci_noisy_pts": [
+            1.4885,
+            1.8841
+          ],
+          "sentence_verdict": "A_SUPERIOR",
+          "hierarchical_ci_noisy_pts": [
+            0.6953,
+            2.7123
+          ],
+          "hierarchical_verdict": "A_SUPERIOR",
+          "hierarchical_ci_interaction_D_pts": [
+            0.768,
+            2.6821
+          ]
+        },
+        "hard_carry_vs_linear_focal": {
+          "n_sentences": 6606,
+          "obs_clean_delta_pts": 0.0286,
+          "obs_noisy_delta_pts": 1.7676,
+          "obs_interaction_D_pts": 1.739,
+          "noisy_per_seed_pts": [
+            2.4596,
+            2.2486,
+            0.5946
+          ],
+          "sentence_ci_noisy_pts": [
+            1.5473,
+            1.9787
+          ],
+          "sentence_verdict": "A_SUPERIOR",
+          "hierarchical_ci_noisy_pts": [
+            0.6872,
+            2.6112
+          ],
+          "hierarchical_verdict": "A_SUPERIOR",
+          "hierarchical_ci_interaction_D_pts": [
+            0.7411,
+            2.5675
+          ]
+        },
+        "soft_carry_vs_dual_gru_matched": {
+          "n_sentences": 6606,
+          "obs_clean_delta_pts": 0.0586,
+          "obs_noisy_delta_pts": 1.1694,
+          "obs_interaction_D_pts": 1.1108,
+          "noisy_per_seed_pts": [
+            1.7251,
+            1.3211,
+            0.4618
+          ],
+          "sentence_ci_noisy_pts": [
+            0.9826,
+            1.3498
+          ],
+          "sentence_verdict": "A_SUPERIOR",
+          "hierarchical_ci_noisy_pts": [
+            0.4352,
+            1.8797
+          ],
+          "hierarchical_verdict": "INCONCLUSIVE",
+          "hierarchical_ci_interaction_D_pts": [
+            0.34,
+            1.7985
+          ]
+        },
+        "soft_carry_vs_dual_lstm_matched": {
+          "n_sentences": 6606,
+          "obs_clean_delta_pts": 0.1498,
+          "obs_noisy_delta_pts": 1.8934,
+          "obs_interaction_D_pts": 1.7437,
+          "noisy_per_seed_pts": [
+            2.7857,
+            1.362,
+            1.5326
+          ],
+          "sentence_ci_noisy_pts": [
+            1.694,
+            2.1048
+          ],
+          "sentence_verdict": "A_SUPERIOR",
+          "hierarchical_ci_noisy_pts": [
+            1.1933,
+            2.7236
+          ],
+          "hierarchical_verdict": "A_SUPERIOR",
+          "hierarchical_ci_interaction_D_pts": [
+            1.0979,
+            2.4817
+          ]
+        },
+        "soft_carry_vs_linear_focal": {
+          "n_sentences": 6606,
+          "obs_clean_delta_pts": 0.2202,
+          "obs_noisy_delta_pts": 1.9707,
+          "obs_interaction_D_pts": 1.7506,
+          "noisy_per_seed_pts": [
+            2.4582,
+            1.9524,
+            1.5017
+          ],
+          "sentence_ci_noisy_pts": [
+            1.7563,
+            2.1821
+          ],
+          "sentence_verdict": "A_SUPERIOR",
+          "hierarchical_ci_noisy_pts": [
+            1.3303,
+            2.5506
+          ],
+          "hierarchical_verdict": "A_SUPERIOR",
+          "hierarchical_ci_interaction_D_pts": [
+            1.1232,
+            2.3243
+          ]
+        }
+      },
+      "conservative": {
+        "hard_carry_vs_soft_carry": {
+          "n_sentences": 6262,
+          "obs_clean_delta_pts": -0.187,
+          "obs_noisy_delta_pts": -0.2016,
+          "obs_interaction_D_pts": -0.0146,
+          "noisy_per_seed_pts": [
+            -0.0214,
+            0.3167,
+            -0.9002
+          ],
+          "sentence_ci_noisy_pts": [
+            -0.3852,
+            -0.0242
+          ],
+          "sentence_verdict": "PRACTICAL_EQUIVALENCE",
+          "hierarchical_ci_noisy_pts": [
+            -0.8908,
+            0.3962
+          ],
+          "hierarchical_verdict": "INCONCLUSIVE",
+          "hierarchical_ci_interaction_D_pts": [
+            -0.6735,
+            0.553
+          ]
+        },
+        "hard_carry_vs_dual_gru_matched": {
+          "n_sentences": 6262,
+          "obs_clean_delta_pts": -0.1245,
+          "obs_noisy_delta_pts": 0.956,
+          "obs_interaction_D_pts": 1.0805,
+          "noisy_per_seed_pts": [
+            1.7138,
+            1.6164,
+            -0.4623
+          ],
+          "sentence_ci_noisy_pts": [
+            0.7593,
+            1.1407
+          ],
+          "sentence_verdict": "A_SUPERIOR",
+          "hierarchical_ci_noisy_pts": [
+            -0.392,
+            1.963
+          ],
+          "hierarchical_verdict": "INCONCLUSIVE",
+          "hierarchical_ci_interaction_D_pts": [
+            -0.1946,
+            2.0672
+          ]
+        },
+        "hard_carry_vs_dual_lstm_matched": {
+          "n_sentences": 6262,
+          "obs_clean_delta_pts": -0.0307,
+          "obs_noisy_delta_pts": 1.7104,
+          "obs_interaction_D_pts": 1.7411,
+          "noisy_per_seed_pts": [
+            2.8244,
+            1.6674,
+            0.6393
+          ],
+          "sentence_ci_noisy_pts": [
+            1.5091,
+            1.912
+          ],
+          "sentence_verdict": "A_SUPERIOR",
+          "hierarchical_ci_noisy_pts": [
+            0.6868,
+            2.8632
+          ],
+          "hierarchical_verdict": "A_SUPERIOR",
+          "hierarchical_ci_interaction_D_pts": [
+            0.8024,
+            2.7365
+          ]
+        },
+        "hard_carry_vs_linear_focal": {
+          "n_sentences": 6262,
+          "obs_clean_delta_pts": 0.0343,
+          "obs_noisy_delta_pts": 1.7738,
+          "obs_interaction_D_pts": 1.7395,
+          "noisy_per_seed_pts": [
+            2.4298,
+            2.2706,
+            0.621
+          ],
+          "sentence_ci_noisy_pts": [
+            1.5617,
+            1.9719
+          ],
+          "sentence_verdict": "A_SUPERIOR",
+          "hierarchical_ci_noisy_pts": [
+            0.6829,
+            2.6229
+          ],
+          "hierarchical_verdict": "A_SUPERIOR",
+          "hierarchical_ci_interaction_D_pts": [
+            0.7492,
+            2.5425
+          ]
+        },
+        "soft_carry_vs_dual_gru_matched": {
+          "n_sentences": 6262,
+          "obs_clean_delta_pts": 0.0625,
+          "obs_noisy_delta_pts": 1.1576,
+          "obs_interaction_D_pts": 1.0951,
+          "noisy_per_seed_pts": [
+            1.7352,
+            1.2997,
+            0.4379
+          ],
+          "sentence_ci_noisy_pts": [
+            0.9572,
+            1.3523
+          ],
+          "sentence_verdict": "A_SUPERIOR",
+          "hierarchical_ci_noisy_pts": [
+            0.393,
+            1.8845
+          ],
+          "hierarchical_verdict": "INCONCLUSIVE",
+          "hierarchical_ci_interaction_D_pts": [
+            0.3206,
+            1.85
+          ]
+        },
+        "soft_carry_vs_dual_lstm_matched": {
+          "n_sentences": 6262,
+          "obs_clean_delta_pts": 0.1563,
+          "obs_noisy_delta_pts": 1.912,
+          "obs_interaction_D_pts": 1.7557,
+          "noisy_per_seed_pts": [
+            2.8458,
+            1.3507,
+            1.5395
+          ],
+          "sentence_ci_noisy_pts": [
+            1.7029,
+            2.1292
+          ],
+          "sentence_verdict": "A_SUPERIOR",
+          "hierarchical_ci_noisy_pts": [
+            1.2106,
+            2.8192
+          ],
+          "hierarchical_verdict": "A_SUPERIOR",
+          "hierarchical_ci_interaction_D_pts": [
+            1.0895,
+            2.6069
+          ]
+        },
+        "soft_carry_vs_linear_focal": {
+          "n_sentences": 6262,
+          "obs_clean_delta_pts": 0.2213,
+          "obs_noisy_delta_pts": 1.9754,
+          "obs_interaction_D_pts": 1.7541,
+          "noisy_per_seed_pts": [
+            2.4512,
+            1.9539,
+            1.5212
+          ],
+          "sentence_ci_noisy_pts": [
+            1.7631,
+            2.1852
+          ],
+          "sentence_verdict": "A_SUPERIOR",
+          "hierarchical_ci_noisy_pts": [
+            1.3226,
+            2.6002
+          ],
+          "hierarchical_verdict": "A_SUPERIOR",
+          "hierarchical_ci_interaction_D_pts": [
+            1.1059,
+            2.3436
+          ]
+        }
+      },
+      "extended": {
+        "hard_carry_vs_soft_carry": {
+          "n_sentences": 6255,
+          "obs_clean_delta_pts": -0.1872,
+          "obs_noisy_delta_pts": -0.2035,
+          "obs_interaction_D_pts": -0.0163,
+          "noisy_per_seed_pts": [
+            -0.0278,
+            0.3224,
+            -0.9051
+          ],
+          "sentence_ci_noisy_pts": [
+            -0.3971,
+            -0.022
+          ],
+          "sentence_verdict": "PRACTICAL_EQUIVALENCE",
+          "hierarchical_ci_noisy_pts": [
+            -0.9124,
+            0.4056
+          ],
+          "hierarchical_verdict": "INCONCLUSIVE",
+          "hierarchical_ci_interaction_D_pts": [
+            -0.6644,
+            0.5648
+          ]
+        },
+        "hard_carry_vs_dual_gru_matched": {
+          "n_sentences": 6255,
+          "obs_clean_delta_pts": -0.1246,
+          "obs_noisy_delta_pts": 0.9541,
+          "obs_interaction_D_pts": 1.0787,
+          "noisy_per_seed_pts": [
+            1.7065,
+            1.6223,
+            -0.4667
+          ],
+          "sentence_ci_noisy_pts": [
+            0.7581,
+            1.1333
+          ],
+          "sentence_verdict": "A_SUPERIOR",
+          "hierarchical_ci_noisy_pts": [
+            -0.3655,
+            1.9603
+          ],
+          "hierarchical_verdict": "INCONCLUSIVE",
+          "hierarchical_ci_interaction_D_pts": [
+            -0.1812,
+            2.0855
+          ]
+        },
+        "hard_carry_vs_dual_lstm_matched": {
+          "n_sentences": 6255,
+          "obs_clean_delta_pts": -0.0308,
+          "obs_noisy_delta_pts": 1.7061,
+          "obs_interaction_D_pts": 1.7368,
+          "noisy_per_seed_pts": [
+            2.8082,
+            1.6726,
+            0.6374
+          ],
+          "sentence_ci_noisy_pts": [
+            1.5094,
+            1.8991
+          ],
+          "sentence_verdict": "A_SUPERIOR",
+          "hierarchical_ci_noisy_pts": [
+            0.6539,
+            2.7937
+          ],
+          "hierarchical_verdict": "A_SUPERIOR",
+          "hierarchical_ci_interaction_D_pts": [
+            0.7671,
+            2.7141
+          ]
+        },
+        "hard_carry_vs_linear_focal": {
+          "n_sentences": 6255,
+          "obs_clean_delta_pts": 0.0344,
+          "obs_noisy_delta_pts": 1.7699,
+          "obs_interaction_D_pts": 1.7355,
+          "noisy_per_seed_pts": [
+            2.4206,
+            2.2786,
+            0.6103
+          ],
+          "sentence_ci_noisy_pts": [
+            1.5576,
+            1.962
+          ],
+          "sentence_verdict": "A_SUPERIOR",
+          "hierarchical_ci_noisy_pts": [
+            0.7018,
+            2.6166
+          ],
+          "hierarchical_verdict": "A_SUPERIOR",
+          "hierarchical_ci_interaction_D_pts": [
+            0.7601,
+            2.5928
+          ]
+        },
+        "soft_carry_vs_dual_gru_matched": {
+          "n_sentences": 6255,
+          "obs_clean_delta_pts": 0.0626,
+          "obs_noisy_delta_pts": 1.1576,
+          "obs_interaction_D_pts": 1.095,
+          "noisy_per_seed_pts": [
+            1.7344,
+            1.3,
+            0.4384
+          ],
+          "sentence_ci_noisy_pts": [
+            0.9611,
+            1.3567
+          ],
+          "sentence_verdict": "A_SUPERIOR",
+          "hierarchical_ci_noisy_pts": [
+            0.3988,
+            1.88
+          ],
+          "hierarchical_verdict": "INCONCLUSIVE",
+          "hierarchical_ci_interaction_D_pts": [
+            0.3099,
+            1.8201
+          ]
+        },
+        "soft_carry_vs_dual_lstm_matched": {
+          "n_sentences": 6255,
+          "obs_clean_delta_pts": 0.1564,
+          "obs_noisy_delta_pts": 1.9096,
+          "obs_interaction_D_pts": 1.7532,
+          "noisy_per_seed_pts": [
+            2.836,
+            1.3503,
+            1.5425
+          ],
+          "sentence_ci_noisy_pts": [
+            1.7025,
+            2.1045
+          ],
+          "sentence_verdict": "A_SUPERIOR",
+          "hierarchical_ci_noisy_pts": [
+            1.1805,
+            2.7917
+          ],
+          "hierarchical_verdict": "A_SUPERIOR",
+          "hierarchical_ci_interaction_D_pts": [
+            1.0788,
+            2.5612
+          ]
+        },
+        "soft_carry_vs_linear_focal": {
+          "n_sentences": 6255,
+          "obs_clean_delta_pts": 0.2216,
+          "obs_noisy_delta_pts": 1.9734,
+          "obs_interaction_D_pts": 1.7518,
+          "noisy_per_seed_pts": [
+            2.4485,
+            1.9562,
+            1.5155
+          ],
+          "sentence_ci_noisy_pts": [
+            1.7587,
+            2.1793
+          ],
+          "sentence_verdict": "A_SUPERIOR",
+          "hierarchical_ci_noisy_pts": [
+            1.3567,
+            2.5779
+          ],
+          "hierarchical_verdict": "A_SUPERIOR",
+          "hierarchical_ci_interaction_D_pts": [
+            1.1379,
+            2.3307
+          ]
+        }
+      }
+    },
+    "inner_f1": {
+      "official": {
+        "hard_carry_vs_soft_carry": {
+          "n_sentences": 6606,
+          "obs_clean_delta_pts": -0.4254,
+          "obs_noisy_delta_pts": 0.3436,
+          "obs_interaction_D_pts": 0.769,
+          "noisy_per_seed_pts": [
+            0.6041,
+            0.4617,
+            -0.0351
+          ],
+          "sentence_ci_noisy_pts": [
+            -0.0928,
+            0.7766
+          ],
+          "sentence_verdict": "INCONCLUSIVE",
+          "hierarchical_ci_noisy_pts": [
+            -0.56,
+            1.3052
+          ],
+          "hierarchical_verdict": "INCONCLUSIVE",
+          "hierarchical_ci_interaction_D_pts": [
+            -0.3729,
+            1.9876
+          ]
+        },
+        "hard_carry_vs_dual_gru_matched": {
+          "n_sentences": 6606,
+          "obs_clean_delta_pts": -0.0977,
+          "obs_noisy_delta_pts": 2.1722,
+          "obs_interaction_D_pts": 2.2699,
+          "noisy_per_seed_pts": [
+            3.266,
+            2.9335,
+            0.317
+          ],
+          "sentence_ci_noisy_pts": [
+            1.7021,
+            2.6572
+          ],
+          "sentence_verdict": "A_SUPERIOR",
+          "hierarchical_ci_noisy_pts": [
+            0.4508,
+            3.6671
+          ],
+          "hierarchical_verdict": "INCONCLUSIVE",
+          "hierarchical_ci_interaction_D_pts": [
+            0.0826,
+            4.086
+          ]
+        },
+        "hard_carry_vs_dual_lstm_matched": {
+          "n_sentences": 6606,
+          "obs_clean_delta_pts": 0.0476,
+          "obs_noisy_delta_pts": 2.1265,
+          "obs_interaction_D_pts": 2.0788,
+          "noisy_per_seed_pts": [
+            3.4262,
+            0.8613,
+            2.0918
+          ],
+          "sentence_ci_noisy_pts": [
+            1.6879,
+            2.5719
+          ],
+          "sentence_verdict": "A_SUPERIOR",
+          "hierarchical_ci_noisy_pts": [
+            0.7448,
+            3.5022
+          ],
+          "hierarchical_verdict": "A_SUPERIOR",
+          "hierarchical_ci_interaction_D_pts": [
+            0.6219,
+            3.5571
+          ]
+        },
+        "hard_carry_vs_linear_focal": {
+          "n_sentences": 6606,
+          "obs_clean_delta_pts": -0.0334,
+          "obs_noisy_delta_pts": 4.0025,
+          "obs_interaction_D_pts": 4.0359,
+          "noisy_per_seed_pts": [
+            3.8701,
+            4.9459,
+            3.1916
+          ],
+          "sentence_ci_noisy_pts": [
+            3.4805,
+            4.5305
+          ],
+          "sentence_verdict": "A_SUPERIOR",
+          "hierarchical_ci_noisy_pts": [
+            2.7953,
+            5.2295
+          ],
+          "hierarchical_verdict": "A_SUPERIOR",
+          "hierarchical_ci_interaction_D_pts": [
+            2.6557,
+            5.4037
+          ]
+        },
+        "soft_carry_vs_dual_gru_matched": {
+          "n_sentences": 6606,
+          "obs_clean_delta_pts": 0.3277,
+          "obs_noisy_delta_pts": 1.8286,
+          "obs_interaction_D_pts": 1.5009,
+          "noisy_per_seed_pts": [
+            2.6618,
+            2.4718,
+            0.3521
+          ],
+          "sentence_ci_noisy_pts": [
+            1.3356,
+            2.2743
+          ],
+          "sentence_verdict": "A_SUPERIOR",
+          "hierarchical_ci_noisy_pts": [
+            0.3427,
+            3.2589
+          ],
+          "hierarchical_verdict": "INCONCLUSIVE",
+          "hierarchical_ci_interaction_D_pts": [
+            -0.0759,
+            3.0663
+          ]
+        },
+        "soft_carry_vs_dual_lstm_matched": {
+          "n_sentences": 6606,
+          "obs_clean_delta_pts": 0.473,
+          "obs_noisy_delta_pts": 1.7829,
+          "obs_interaction_D_pts": 1.3098,
+          "noisy_per_seed_pts": [
+            2.8221,
+            0.3997,
+            2.1269
+          ],
+          "sentence_ci_noisy_pts": [
+            1.3364,
+            2.2271
+          ],
+          "sentence_verdict": "A_SUPERIOR",
+          "hierarchical_ci_noisy_pts": [
+            0.3196,
+            3.2157
+          ],
+          "hierarchical_verdict": "INCONCLUSIVE",
+          "hierarchical_ci_interaction_D_pts": [
+            -0.1422,
+            2.7197
+          ]
+        },
+        "soft_carry_vs_linear_focal": {
+          "n_sentences": 6606,
+          "obs_clean_delta_pts": 0.392,
+          "obs_noisy_delta_pts": 3.6589,
+          "obs_interaction_D_pts": 3.2669,
+          "noisy_per_seed_pts": [
+            3.2659,
+            4.4842,
+            3.2267
+          ],
+          "sentence_ci_noisy_pts": [
+            3.164,
+            4.1428
+          ],
+          "sentence_verdict": "A_SUPERIOR",
+          "hierarchical_ci_noisy_pts": [
+            2.4505,
+            4.8801
+          ],
+          "hierarchical_verdict": "A_SUPERIOR",
+          "hierarchical_ci_interaction_D_pts": [
+            2.0146,
+            4.6215
+          ]
+        }
+      },
+      "conservative": {
+        "hard_carry_vs_soft_carry": {
+          "n_sentences": 6262,
+          "obs_clean_delta_pts": -0.4339,
+          "obs_noisy_delta_pts": 0.3246,
+          "obs_interaction_D_pts": 0.7585,
+          "noisy_per_seed_pts": [
+            0.6289,
+            0.3972,
+            -0.0524
+          ],
+          "sentence_ci_noisy_pts": [
+            -0.1327,
+            0.7744
+          ],
+          "sentence_verdict": "INCONCLUSIVE",
+          "hierarchical_ci_noisy_pts": [
+            -0.5892,
+            1.2629
+          ],
+          "hierarchical_verdict": "INCONCLUSIVE",
+          "hierarchical_ci_interaction_D_pts": [
+            -0.3382,
+            1.956
+          ]
+        },
+        "hard_carry_vs_dual_gru_matched": {
+          "n_sentences": 6262,
+          "obs_clean_delta_pts": -0.0943,
+          "obs_noisy_delta_pts": 2.1714,
+          "obs_interaction_D_pts": 2.2658,
+          "noisy_per_seed_pts": [
+            3.3353,
+            2.8928,
+            0.2861
+          ],
+          "sentence_ci_noisy_pts": [
+            1.6648,
+            2.6656
+          ],
+          "sentence_verdict": "A_SUPERIOR",
+          "hierarchical_ci_noisy_pts": [
+            0.3119,
+            3.7643
+          ],
+          "hierarchical_verdict": "INCONCLUSIVE",
+          "hierarchical_ci_interaction_D_pts": [
+            0.038,
+            4.1549
+          ]
+        },
+        "hard_carry_vs_dual_lstm_matched": {
+          "n_sentences": 6262,
+          "obs_clean_delta_pts": 0.0487,
+          "obs_noisy_delta_pts": 2.1545,
+          "obs_interaction_D_pts": 2.1058,
+          "noisy_per_seed_pts": [
+            3.5002,
+            0.8214,
+            2.142
+          ],
+          "sentence_ci_noisy_pts": [
+            1.71,
+            2.5966
+          ],
+          "sentence_verdict": "A_SUPERIOR",
+          "hierarchical_ci_noisy_pts": [
+            0.7895,
+            3.7141
+          ],
+          "hierarchical_verdict": "A_SUPERIOR",
+          "hierarchical_ci_interaction_D_pts": [
+            0.6691,
+            3.8399
+          ]
+        },
+        "hard_carry_vs_linear_focal": {
+          "n_sentences": 6262,
+          "obs_clean_delta_pts": -0.0338,
+          "obs_noisy_delta_pts": 4.0236,
+          "obs_interaction_D_pts": 4.0573,
+          "noisy_per_seed_pts": [
+            3.9041,
+            4.9446,
+            3.222
+          ],
+          "sentence_ci_noisy_pts": [
+            3.4829,
+            4.5984
+          ],
+          "sentence_verdict": "A_SUPERIOR",
+          "hierarchical_ci_noisy_pts": [
+            2.868,
+            5.1611
+          ],
+          "hierarchical_verdict": "A_SUPERIOR",
+          "hierarchical_ci_interaction_D_pts": [
+            2.7392,
+            5.3152
+          ]
+        },
+        "soft_carry_vs_dual_gru_matched": {
+          "n_sentences": 6262,
+          "obs_clean_delta_pts": 0.3396,
+          "obs_noisy_delta_pts": 1.8468,
+          "obs_interaction_D_pts": 1.5073,
+          "noisy_per_seed_pts": [
+            2.7064,
+            2.4956,
+            0.3385
+          ],
+          "sentence_ci_noisy_pts": [
+            1.3811,
+            2.3071
+          ],
+          "sentence_verdict": "A_SUPERIOR",
+          "hierarchical_ci_noisy_pts": [
+            0.2334,
+            3.3545
+          ],
+          "hierarchical_verdict": "INCONCLUSIVE",
+          "hierarchical_ci_interaction_D_pts": [
+            -0.1881,
+            3.2046
+          ]
+        },
+        "soft_carry_vs_dual_lstm_matched": {
+          "n_sentences": 6262,
+          "obs_clean_delta_pts": 0.4826,
+          "obs_noisy_delta_pts": 1.8299,
+          "obs_interaction_D_pts": 1.3473,
+          "noisy_per_seed_pts": [
+            2.8713,
+            0.4241,
+            2.1943
+          ],
+          "sentence_ci_noisy_pts": [
+            1.3817,
+            2.3155
+          ],
+          "sentence_verdict": "A_SUPERIOR",
+          "hierarchical_ci_noisy_pts": [
+            0.3581,
+            3.3556
+          ],
+          "hierarchical_verdict": "INCONCLUSIVE",
+          "hierarchical_ci_interaction_D_pts": [
+            -0.1054,
+            2.8341
+          ]
+        },
+        "soft_carry_vs_linear_focal": {
+          "n_sentences": 6262,
+          "obs_clean_delta_pts": 0.4001,
+          "obs_noisy_delta_pts": 3.699,
+          "obs_interaction_D_pts": 3.2989,
+          "noisy_per_seed_pts": [
+            3.2752,
+            4.5474,
+            3.2743
+          ],
+          "sentence_ci_noisy_pts": [
+            3.1775,
+            4.2119
+          ],
+          "sentence_verdict": "A_SUPERIOR",
+          "hierarchical_ci_noisy_pts": [
+            2.5222,
+            4.9123
+          ],
+          "hierarchical_verdict": "A_SUPERIOR",
+          "hierarchical_ci_interaction_D_pts": [
+            2.0229,
+            4.6125
+          ]
+        }
+      },
+      "extended": {
+        "hard_carry_vs_soft_carry": {
+          "n_sentences": 6255,
+          "obs_clean_delta_pts": -0.4347,
+          "obs_noisy_delta_pts": 0.3265,
+          "obs_interaction_D_pts": 0.7613,
+          "noisy_per_seed_pts": [
+            0.6339,
+            0.4227,
+            -0.077
+          ],
+          "sentence_ci_noisy_pts": [
+            -0.0958,
+            0.7897
+          ],
+          "sentence_verdict": "INCONCLUSIVE",
+          "hierarchical_ci_noisy_pts": [
+            -0.6125,
+            1.3056
+          ],
+          "hierarchical_verdict": "INCONCLUSIVE",
+          "hierarchical_ci_interaction_D_pts": [
+            -0.4108,
+            1.9945
+          ]
+        },
+        "hard_carry_vs_dual_gru_matched": {
+          "n_sentences": 6255,
+          "obs_clean_delta_pts": -0.0945,
+          "obs_noisy_delta_pts": 2.1626,
+          "obs_interaction_D_pts": 2.2571,
+          "noisy_per_seed_pts": [
+            3.3117,
+            2.9223,
+            0.2537
+          ],
+          "sentence_ci_noisy_pts": [
+            1.6794,
+            2.6332
+          ],
+          "sentence_verdict": "A_SUPERIOR",
+          "hierarchical_ci_noisy_pts": [
+            0.334,
+            3.6926
+          ],
+          "hierarchical_verdict": "INCONCLUSIVE",
+          "hierarchical_ci_interaction_D_pts": [
+            -0.112,
+            4.1906
+          ]
+        },
+        "hard_carry_vs_dual_lstm_matched": {
+          "n_sentences": 6255,
+          "obs_clean_delta_pts": 0.0488,
+          "obs_noisy_delta_pts": 2.1302,
+          "obs_interaction_D_pts": 2.0814,
+          "noisy_per_seed_pts": [
+            3.4313,
+            0.8428,
+            2.1165
+          ],
+          "sentence_ci_noisy_pts": [
+            1.6851,
+            2.5913
+          ],
+          "sentence_verdict": "A_SUPERIOR",
+          "hierarchical_ci_noisy_pts": [
+            0.7359,
+            3.5148
+          ],
+          "hierarchical_verdict": "A_SUPERIOR",
+          "hierarchical_ci_interaction_D_pts": [
+            0.6511,
+            3.679
+          ]
+        },
+        "hard_carry_vs_linear_focal": {
+          "n_sentences": 6255,
+          "obs_clean_delta_pts": -0.0338,
+          "obs_noisy_delta_pts": 4.0044,
+          "obs_interaction_D_pts": 4.0382,
+          "noisy_per_seed_pts": [
+            3.8851,
+            4.9544,
+            3.1736
+          ],
+          "sentence_ci_noisy_pts": [
+            3.4243,
+            4.5232
+          ],
+          "sentence_verdict": "A_SUPERIOR",
+          "hierarchical_ci_noisy_pts": [
+            2.7819,
+            5.2019
+          ],
+          "hierarchical_verdict": "A_SUPERIOR",
+          "hierarchical_ci_interaction_D_pts": [
+            2.632,
+            5.3772
+          ]
+        },
+        "soft_carry_vs_dual_gru_matched": {
+          "n_sentences": 6255,
+          "obs_clean_delta_pts": 0.3402,
+          "obs_noisy_delta_pts": 1.8361,
+          "obs_interaction_D_pts": 1.4958,
+          "noisy_per_seed_pts": [
+            2.6779,
+            2.4996,
+            0.3306
+          ],
+          "sentence_ci_noisy_pts": [
+            1.3694,
+            2.3106
+          ],
+          "sentence_verdict": "A_SUPERIOR",
+          "hierarchical_ci_noisy_pts": [
+            0.3063,
+            3.3272
+          ],
+          "hierarchical_verdict": "INCONCLUSIVE",
+          "hierarchical_ci_interaction_D_pts": [
+            -0.2123,
+            3.1658
+          ]
+        },
+        "soft_carry_vs_dual_lstm_matched": {
+          "n_sentences": 6255,
+          "obs_clean_delta_pts": 0.4835,
+          "obs_noisy_delta_pts": 1.8037,
+          "obs_interaction_D_pts": 1.3202,
+          "noisy_per_seed_pts": [
+            2.7974,
+            0.4201,
+            2.1935
+          ],
+          "sentence_ci_noisy_pts": [
+            1.3259,
+            2.2529
+          ],
+          "sentence_verdict": "A_SUPERIOR",
+          "hierarchical_ci_noisy_pts": [
+            0.2865,
+            3.2592
+          ],
+          "hierarchical_verdict": "INCONCLUSIVE",
+          "hierarchical_ci_interaction_D_pts": [
+            -0.1349,
+            2.768
+          ]
+        },
+        "soft_carry_vs_linear_focal": {
+          "n_sentences": 6255,
+          "obs_clean_delta_pts": 0.4009,
+          "obs_noisy_delta_pts": 3.6779,
+          "obs_interaction_D_pts": 3.277,
+          "noisy_per_seed_pts": [
+            3.2513,
+            4.5318,
+            3.2506
+          ],
+          "sentence_ci_noisy_pts": [
+            3.1637,
+            4.1862
+          ],
+          "sentence_verdict": "A_SUPERIOR",
+          "hierarchical_ci_noisy_pts": [
+            2.4595,
+            4.9331
+          ],
+          "hierarchical_verdict": "A_SUPERIOR",
+          "hierarchical_ci_interaction_D_pts": [
+            1.9437,
+            4.5668
+          ]
+        }
+      }
+    }
+  }
+}
