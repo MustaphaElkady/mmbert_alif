@@ -111,11 +111,14 @@ def test_iob2_decoding_invalid_transitions_and_reference_agreement():
     assert tr["type_mismatch_i_transitions"] == 1
     assert tr["total_invalid_transitions"] == 2
 
-    spans = decode_flat_iob2_to_spans(tags)
-    ref = _independent_reference_iob2_spans(tags)
-    assert spans == ref == [(1, 3, "PER"), (3, 4, "ORG"), (4, 5, "LOC"), (5, 6, "LOC"), (7, 8, "MISC")]
+    spans_conll = decode_flat_iob2_to_spans(tags, mode="conll")
+    ref_conll = _independent_reference_iob2_spans(tags)
+    assert spans_conll == ref_conll == [(1, 3, "PER"), (3, 4, "ORG"), (4, 5, "LOC"), (5, 6, "LOC"), (7, 8, "MISC")]
 
-    m = compute_flat_ner_metrics([spans], [[(1, 3, "PER"), (3, 4, "LOC"), (5, 6, "LOC"), (7, 8, "MISC")]])
+    spans_strict = decode_flat_iob2_to_spans(tags, mode="strict")
+    assert spans_strict == [(3, 4, "ORG"), (5, 6, "LOC"), (7, 8, "MISC")]
+
+    m = compute_flat_ner_metrics([spans_conll], [[(1, 3, "PER"), (3, 4, "LOC"), (5, 6, "LOC"), (7, 8, "MISC")]])
     assert m["tp"] == 3 and m["fp"] == 1 and m["fn"] == 2
     assert m["boundary_only_f1"] > m["micro_f1"]  # (3,4) boundary matched even with wrong type
 

@@ -49,6 +49,13 @@ python3 src/eval/robustness_curves.py \
     --noise_seeds 301 302 303 \
     --output_dir results/robustness_curves_v1
 
+# Mandatory Reproduction Gate: halt if p=0.00 or p=0.20 drifts > 0.05 pts from locked historical Wojood v2!
+python3 src/eval/verify_wojood_reproduction.py \
+    --historical_stats_json results/confirmatory_wojood_v2/final_test_statistical_analysis.json \
+    --recomputed_curve_dir results/robustness_curves_v1/wojood \
+    --tolerance_pts 0.05 \
+    --output_json results/robustness_curves_v1/wojood/wojood_reproduction_verification.json
+
 python3 src/eval/cross_dataset_stats.py \
     --curve_dir results/robustness_curves_v1/wojood \
     --split test \

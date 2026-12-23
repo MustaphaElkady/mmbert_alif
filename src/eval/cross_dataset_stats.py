@@ -96,7 +96,30 @@ def paired_curve_bootstrap(
     p_span = float(p_arr[-1] - p_arr[0]) if n_p >= 2 else 1.0
     _trapz = getattr(np, "trapezoid", getattr(np, "trapz", None))
 
-    # Build tensors [S, P, K, M]
+    # Explicit seed completeness & sentence-ID pairing verification
+    ref_sids: Optional[List[str]] = None
+    for s in seeds:
+        if s not in counts_a or s not in counts_b:
+            raise ValueError(f"Missing required training seed {s} in counts_a or counts_b.")
+        for pi, pk in enumerate(p_keys):
+            if pk not in counts_a[s] or pk not in counts_b[s]:
+                raise ValueError(f"Missing noise level '{pk}' for seed {s}.")
+            req_nks = ["0"] if p_sorted[pi] == 0.0 else [str(int(ns)) for ns in noise_seeds]
+            for nk in req_nks:
+                if nk not in counts_a[s][pk] or nk not in counts_b[s][pk]:
+                    raise ValueError(f"Missing noise seed '{nk}' at p={pk} for training seed {s}.")
+                ca, cb = counts_a[s][pk][nk], counts_b[s][pk][nk]
+                if "sentence_ids" in ca or "sentence_ids" in cb:
+                    sa, sb = ca.get("sentence_ids"), cb.get("sentence_ids")
+                    if sa is None or sb is None or sa != sb:
+                        raise ValueError(f"Misaligned sentence_ids between models at seed={s}, p={pk}, ns={nk}.")
+                    if ref_sids is None:
+                        ref_sids = list(sa)
+                    elif sa != ref_sids:
+                        raise ValueError(f"Sentence ordering drift detected at seed={s}, p={pk}, ns={nk}.")
+
+    # Build clean tensors [S, M] (evaluated ONCE per seed, never treated as K independent noise draws!)
+    # and noisy tensors [S, P, K, M]
     ta = np.zeros((n_s, n_p, n_k, m_len), dtype=np.float64)
     fa = np.zeros_like(ta)
     na = np.zeros_like(ta)
@@ -261,6 +284,14 @@ def analyze_curve_directory(
             "With only 3 training seeds, hierarchical multi-bootstrap CIs are necessarily wide; "
             "INCONCLUSIVE results do NOT prove practical equivalence or absence of effect."
         ),
+        "multiplicity_and_pvalue_documentation": {
+            "primary_hypothesis": "hard_carry vs soft_carry at p=0.20 (unadjusted 95% CI vs delta=0.50 pts)",
+            "secondary_comparison_family": "6 pairwise comparisons per dataset (soft/hard vs GRU, LSTM, Linear-Focal)",
+            "superiority_null_for_pvalues": "H0: delta = 0.0 (two-sided); practical superiority uses CI > +0.50 pts",
+            "pvalue_method": "Approximate bootstrap-percentile inversion indicator (exploratory; not an exact parametric p-value)",
+            "confidence_intervals": "Unadjusted 95% percentile CIs; Holm-Bonferroni applied ONLY to secondary exploratory p-values within each dataset",
+            "cross_dataset_multiplicity": "Reported independently per dataset without cross-dataset p-value pooling",
+        },
         "comparisons_by_policy": {},
     }
 

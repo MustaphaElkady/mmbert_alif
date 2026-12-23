@@ -102,23 +102,28 @@ def audit_realized_corruption_rates(
     clean_examples: Sequence[Any],
     noisy_examples: Sequence[Any],
 ) -> Dict[str, Any]:
-    """Measure realized word- and char-level corruption separately for entity vs non-entity tokens."""
+    """Measure eligible chars, changed chars/words, entity vs non-entity rates, and SHA-256 fingerprints."""
     ent_tok_tot = ent_tok_mod = 0
     non_tok_tot = non_tok_mod = 0
     ent_chr_tot = ent_chr_mod = 0
     non_chr_tot = non_chr_mod = 0
+    eligible_chars = 0
     h = hashlib.sha256()
+    sid_h = hashlib.sha256()
 
-    for cex, nex in zip(clean_examples, noisy_examples):
+    for idx_ex, (cex, nex) in enumerate(zip(clean_examples, noisy_examples)):
         ent_positions = set()
         for s, e, _ in cex.gold_spans:
             for pos in range(int(s), int(e)):
                 ent_positions.add(pos)
 
+        sid = getattr(cex, "example_id", f"ex_{idx_ex:05d}")
+        sid_h.update(f"{sid}\n".encode("utf-8"))
         h.update((" ".join(nex.tokens) + "\n").encode("utf-8"))
         for idx, (ct, nt) in enumerate(zip(cex.tokens, nex.tokens)):
             is_ent = idx in ent_positions
             changed = ct != nt
+            eligible_chars += sum(1 for ch in ct if "\u0621" <= ch <= "\u065F" or ch == "\u0670")
             max_c = max(len(ct), len(nt))
             char_diffs = sum(1 for a, b in zip(ct, nt) if a != b) + abs(len(ct) - len(nt))
             if is_ent:
@@ -134,15 +139,63 @@ def audit_realized_corruption_rates(
 
     tot_tok = ent_tok_tot + non_tok_tot
     tot_mod = ent_tok_mod + non_tok_mod
+    tot_chr_mod = ent_chr_mod + non_chr_mod
+    tot_chr = ent_chr_tot + non_chr_tot
     return {
+        "noise_mask_structure": "independent_draws_per_severity_preserving_legacy_p20",
+        "sentence_ids_sha256": sid_h.hexdigest(),
         "corrupted_text_sha256": h.hexdigest(),
+        "eligible_chars": int(eligible_chars),
+        "changed_chars": int(tot_chr_mod),
+        "changed_words": int(tot_mod),
+        "changed_entity_words": int(ent_tok_mod),
+        "changed_non_entity_words": int(non_tok_mod),
         "overall_word_corruption_rate": round(tot_mod / max(1, tot_tok), 6),
+        "overall_char_corruption_rate": round(tot_chr_mod / max(1, tot_chr), 6),
         "entity_word_corruption_rate": round(ent_tok_mod / max(1, ent_tok_tot), 6),
         "non_entity_word_corruption_rate": round(non_tok_mod / max(1, non_tok_tot), 6),
         "entity_char_diff_rate": round(ent_chr_mod / max(1, ent_chr_tot), 6),
         "non_entity_char_diff_rate": round(non_chr_mod / max(1, non_chr_tot), 6),
         "entity_tokens_total": int(ent_tok_tot),
         "non_entity_tokens_total": int(non_tok_tot),
+    }
+
+
+def audit_noise_tokenization_truncation(
+    examples: Sequence[Any],
+    tokenizer: Any,
+    max_length: int = 512,
+) -> Dict[str, Any]:
+    """Audit subword fragmentation ratio and retained gold entities after truncation."""
+    total_words = 0
+    total_subwords = 0
+    truncated_sents = 0
+    retained_entities = 0
+    total_entities = 0
+    for ex in examples:
+        enc = tokenizer(
+            ex.tokens,
+            is_split_into_words=True,
+            truncation=True,
+            max_length=max_length,
+            return_attention_mask=False,
+        )
+        wids = [w for w in enc.word_ids() if w is not None]
+        total_words += len(ex.tokens)
+        total_subwords += len(wids)
+        max_kept = max(wids) if wids else -1
+        if max_kept < len(ex.tokens) - 1:
+            truncated_sents += 1
+        for s, e, _ in ex.gold_spans:
+            total_entities += 1
+            if e - 1 <= max_kept:
+                retained_entities += 1
+    return {
+        "subwords_per_word": round(total_subwords / max(1, total_words), 4),
+        "truncated_sentences": int(truncated_sents),
+        "total_gold_entities": int(total_entities),
+        "retained_gold_entities": int(retained_entities),
+        "retained_entity_rate": round(retained_entities / max(1, total_entities), 6),
     }
 
 

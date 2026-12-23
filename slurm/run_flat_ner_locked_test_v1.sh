@@ -38,35 +38,20 @@ if [ ! -f "${PYDEPS}/.ready" ]; then
 fi
 export PYTHONPATH="${PYDEPS}:${PYTHONPATH:-}"
 
-# One-shot locked held-out TEST evaluation (EVAL-ONLY, ZERO RETRAINING)
+# Unified One-Shot Locked Held-Out TEST Evaluation (Clean + p=0.05..0.30 + 3 Policies + 5000-rep Bootstrap, ZERO RETRAINING)
 # Usage: sbatch slurm/run_flat_ner_locked_test_v1.sh {anercorp|wikiann_ar}
 DATASET=${1:-anercorp}
-OUT_ROOT="results/confirmatory_${DATASET}_v1"
-ARMS=("hard_carry" "soft_carry" "dual_gru_matched" "dual_lstm_matched" "linear_focal")
-SEEDS=(42 102 202)
+CKPT_TPL="results/confirmatory_${DATASET}_v1/{arm}_seed{seed}/best_trainable_fp16.pt"
 
-for SEED in "${SEEDS[@]}"; do
-    for ARM in "${ARMS[@]}"; do
-        CKPT="${OUT_ROOT}/${ARM}_seed${SEED}/best_trainable_fp16.pt"
-        echo "--- [Locked Test Eval-Only] dataset=${DATASET} arm=${ARM} seed=${SEED} ---"
-        python3 src/eval/flat_ner_confirmatory_ft.py \
-            --dataset "${DATASET}" \
-            --arm "${ARM}" \
-            --data_dir "data/${DATASET}" \
-            --wikiann_revision f0a3be6dc5564c0cc4150bb660144800a1f539d4 \
-            --model_name_or_path jhu-clsp/mmbert-base \
-            --attn_implementation sdpa \
-            --freeze_embeddings True \
-            --gradient_checkpointing False \
-            --fp16 True \
-            --max_length 512 \
-            --eval_batch_size 16 \
-            --seed "${SEED}" \
-            --noise_prob 0.20 \
-            --noise_seeds 301 302 303 \
-            --open_test_set True \
-            --eval_only_checkpoint "${CKPT}" \
-            --output_dir "${OUT_ROOT}"
-    done
-done
-echo "=== Completed Locked Held-Out Test Evaluation (${DATASET}) ==="
+python3 src/eval/locked_flat_test_eval.py \
+    --dataset "${DATASET}" \
+    --data_dir "data/${DATASET}" \
+    --wikiann_revision f0a3be6dc5564c0cc4150bb660144800a1f539d4 \
+    --model_name_or_path jhu-clsp/mmbert-base \
+    --checkpoint_template "${CKPT_TPL}" \
+    --noise_levels 0.00 0.05 0.10 0.15 0.20 0.25 0.30 \
+    --noise_seeds 301 302 303 \
+    --resume \
+    --output_dir results/robustness_curves_v1
+
+echo "=== Completed Unified Locked Held-Out Test Evaluation (${DATASET}) ==="

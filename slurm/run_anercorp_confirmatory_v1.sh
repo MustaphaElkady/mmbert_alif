@@ -47,9 +47,13 @@ DRY_RUN=${2:-0}
 ARM_FILTER=${3:-all}
 
 OUT_ROOT="results/confirmatory_anercorp_v1"
+HF_STAGE_PREFIX="confirmatory_anercorp_v1"
+HF_REPO_ARG="${HF_BACKUP_REPO}"
 EXTRA_FLAGS=(--skip_if_complete True)
 if [ "${DRY_RUN}" = "1" ]; then
     OUT_ROOT="results/confirmatory_anercorp_v1_dryrun"
+    HF_STAGE_PREFIX="confirmatory_anercorp_v1_dryrun"
+    HF_REPO_ARG=""
     EXTRA_FLAGS=(--dry_run --skip_if_complete False)
 fi
 mkdir -p "${OUT_ROOT}"
@@ -87,8 +91,8 @@ for ARM in "${ARMS[@]}"; do
         --noise_seeds 301 302 303 \
         --open_test_set False \
         --save_local_checkpoint True \
-        --hf_backup_repo "${HF_BACKUP_REPO}" \
-        --hf_stage_prefix confirmatory_anercorp_v1 \
+        --hf_backup_repo "${HF_REPO_ARG}" \
+        --hf_stage_prefix "${HF_STAGE_PREFIX}" \
         --output_dir "${OUT_ROOT}" \
         "${EXTRA_FLAGS[@]}"
 done

@@ -40,8 +40,11 @@ from src.data.flat_ner_loader import (
     FlatNERExample,
     FlatNERLabelSchema,
     WIKIANN_AR_PINNED_REVISION,
+    audit_iob2_transitions,
     create_synthetic_flat_ner_examples,
-    decode_word_logits_to_flat_spans,
+    decode_flat_conll_compatible,
+    decode_flat_iob2_strict,
+    decode_word_logits_to_word_tags,
     flat_ner_collate_fn,
     load_anercorp_camellab,
     load_wikiann_ar,
@@ -121,29 +124,40 @@ def evaluate_flat_ner_with_paired_counts(
         collate_fn=partial(flat_ner_collate_fn, pad_token_id=pad_id),
     )
 
-    all_gold: List[List[Tuple[int, int, str]]] = []
-    all_pred: List[List[Tuple[int, int, str]]] = []
+    all_gold_strict: List[List[Tuple[int, int, str]]] = []
+    all_pred_strict: List[List[Tuple[int, int, str]]] = []
+    all_gold_conll: List[List[Tuple[int, int, str]]] = []
+    all_pred_conll: List[List[Tuple[int, int, str]]] = []
     ece_confs: List[float] = []
     ece_accs: List[float] = []
     sent_ids: List[str] = []
     sent_tp: List[int] = []
     sent_fp: List[int] = []
     sent_fn: List[int] = []
+    conll_tp: List[int] = []
+    conll_fp: List[int] = []
+    conll_fn: List[int] = []
     bnd_tp: List[int] = []
     bnd_fp: List[int] = []
     bnd_fn: List[int] = []
     per_type_sent: Dict[str, Dict[str, List[int]]] = {
         et: {"tp": [], "fp": [], "fn": []} for et in schema.entity_types
     }
+    pred_o_to_i = 0
+    pred_mismatch_i = 0
+    pred_total_words = 0
     total_loss, n_batches = 0.0, 0
+    eval_step_times: List[float] = []
 
     for batch in loader:
+        t_ev = time.perf_counter()
         input_ids = batch["input_ids"].to(device, non_blocking=True)
         attention_mask = batch["attention_mask"].to(device, non_blocking=True)
         labels = batch["labels"].to(device, non_blocking=True)
 
         with get_amp_autocast(device, use_fp16):
             out = model(input_ids=input_ids, attention_mask=attention_mask, labels=labels)
+        eval_step_times.append((time.perf_counter() - t_ev) * 1000.0)
 
         if out.get("loss") is not None:
             total_loss += float(out["loss"].item())
@@ -155,8 +169,18 @@ def evaluate_flat_ner_with_paired_counts(
         for b in range(logits.size(0)):
             wids = batch["word_ids"][b]
             n_words = int(batch["num_words"][b])
-            gold = [tuple(sp) for sp in batch["gold_spans"][b]]
-            pred = decode_word_logits_to_flat_spans(logits[b, : len(wids)], wids, n_words, schema.id2label)
+            gold_strict = [tuple(sp) for sp in batch["gold_spans"][b]]
+            ex_idx = len(sent_ids)
+            gold_conll = decode_flat_conll_compatible(examples[ex_idx].tags)
+
+            raw_pred_tags = decode_word_logits_to_word_tags(logits[b, : len(wids)], wids, n_words, schema.id2label)
+            tr_pred = audit_iob2_transitions(raw_pred_tags)
+            pred_o_to_i += tr_pred["o_to_i_transitions"]
+            pred_mismatch_i += tr_pred["type_mismatch_i_transitions"]
+            pred_total_words += n_words
+
+            pred_strict = decode_flat_iob2_strict(raw_pred_tags)
+            pred_conll = decode_flat_conll_compatible(raw_pred_tags)
 
             valid = labels_cpu[b] != -100
             if valid.any():
@@ -166,14 +190,21 @@ def evaluate_flat_ner_with_paired_counts(
                 ece_confs.extend(confs.tolist())
                 ece_accs.extend(accs.tolist())
 
-            all_gold.append(gold)
-            all_pred.append(pred)
+            all_gold_strict.append(gold_strict)
+            all_pred_strict.append(pred_strict)
+            all_gold_conll.append(gold_conll)
+            all_pred_conll.append(pred_conll)
 
-            g_set, p_set = set(gold), set(pred)
+            g_set, p_set = set(gold_strict), set(pred_strict)
             sent_ids.append(str(batch["example_ids"][b]))
             sent_tp.append(len(p_set & g_set))
             sent_fp.append(len(p_set - g_set))
             sent_fn.append(len(g_set - p_set))
+
+            gc_set, pc_set = set(gold_conll), set(pred_conll)
+            conll_tp.append(len(pc_set & gc_set))
+            conll_fp.append(len(pc_set - gc_set))
+            conll_fn.append(len(gc_set - pc_set))
 
             g_bnd = {(s, e) for s, e, _ in g_set}
             p_bnd = {(s, e) for s, e, _ in p_set}
@@ -188,20 +219,37 @@ def evaluate_flat_ner_with_paired_counts(
                 per_type_sent[et]["fp"].append(len(pe - ge))
                 per_type_sent[et]["fn"].append(len(ge - pe))
 
-    flat_m = compute_flat_ner_metrics(all_gold, all_pred, entity_types=schema.entity_types)
+    strict_m = compute_flat_ner_metrics(all_gold_strict, all_pred_strict, entity_types=schema.entity_types)
+    conll_m = compute_flat_ner_metrics(all_gold_conll, all_pred_conll, entity_types=schema.entity_types)
     ece_m = compute_ece(ece_confs, ece_accs, n_bins=15) if ece_confs else {"ece": 0.0}
+    inv_total = pred_o_to_i + pred_mismatch_i
     return {
         "metrics": {
             "eval_loss": round(total_loss / max(1, n_batches), 6),
-            **flat_m,
+            "primary_metric_convention": "strict_iob2_seqeval",
+            **strict_m,
+            "conll_micro_precision": conll_m["micro_precision"],
+            "conll_micro_recall": conll_m["micro_recall"],
+            "conll_micro_f1": conll_m["micro_f1"],
+            "conll_macro_f1": conll_m["macro_f1"],
+            "pred_invalid_transitions": int(inv_total),
+            "pred_o_to_i_transitions": int(pred_o_to_i),
+            "pred_type_mismatch_i_transitions": int(pred_mismatch_i),
+            "pred_total_words": int(pred_total_words),
+            "pred_invalid_transition_rate": round(inv_total / max(1, pred_total_words), 6),
+            "mean_eval_step_ms": round(float(np.mean(eval_step_times)) if eval_step_times else 0.0, 3),
             "ece": round(float(ece_m["ece"]), 6),
         },
         "paired_counts": {
             "split": split_tag,
+            "metric_convention": "strict_iob2_seqeval",
             "sentence_ids": sent_ids,
             "tp": sent_tp,
             "fp": sent_fp,
             "fn": sent_fn,
+            "conll_tp": conll_tp,
+            "conll_fp": conll_fp,
+            "conll_fn": conll_fn,
             "boundary_tp": bnd_tp,
             "boundary_fp": bnd_fp,
             "boundary_fn": bnd_fn,
@@ -395,6 +443,10 @@ def run_flat_confirmatory_ft(args: argparse.Namespace) -> Dict[str, Any]:
     history: List[Dict[str, Any]] = []
     steps_per_epoch = 0
     restored_from_checkpoint: Optional[str] = None
+    gpu_telemetry: Dict[str, Any] = {}
+
+    if device.type == "cuda":
+        torch.cuda.reset_peak_memory_stats(device)
 
     if eval_only_mode:
         ckpt_path = resolve_checkpoint_path(str(eval_only_checkpoint))
@@ -425,6 +477,13 @@ def run_flat_confirmatory_ft(args: argparse.Namespace) -> Dict[str, Any]:
             warmup_ratio=float(args.warmup_ratio),
         )
         scaler = create_grad_scaler(device, use_fp16)
+        init_scaler_scale = float(scaler.get_scale()) if use_fp16 else 1.0
+        train_step_times_ms: List[float] = []
+        batch_seq_lens: List[int] = []
+        total_tokens_processed = 0
+        grad_norms: List[float] = []
+        all_grads_finite = True
+        total_opt_updates = 0
 
         for ep in range(1, epochs + 1):
             model.train()
@@ -433,30 +492,41 @@ def run_flat_confirmatory_ft(args: argparse.Namespace) -> Dict[str, Any]:
             t0 = time.perf_counter()
 
             for step_idx, batch in enumerate(train_loader, start=1):
+                t_step = time.perf_counter()
                 if hasattr(model, "set_gamma_scale"):
                     if ep == 1:
                         model.set_gamma_scale(0.1 + 0.9 * min(1.0, float(opt_steps) / float(max(1, steps_per_epoch))))
                     else:
                         model.set_gamma_scale(1.0)
 
+                in_ids = batch["input_ids"].to(device, non_blocking=True)
+                att_m = batch["attention_mask"].to(device, non_blocking=True)
+                lbls = batch["labels"].to(device, non_blocking=True)
+                batch_seq_lens.append(int(in_ids.size(1)))
+                total_tokens_processed += int(att_m.sum().item())
+
                 with get_amp_autocast(device, use_fp16):
-                    out = model(
-                        input_ids=batch["input_ids"].to(device, non_blocking=True),
-                        attention_mask=batch["attention_mask"].to(device, non_blocking=True),
-                        labels=batch["labels"].to(device, non_blocking=True),
-                    )
+                    out = model(input_ids=in_ids, attention_mask=att_m, labels=lbls)
                     loss = out["loss"] / grad_accum
                 scaler.scale(loss).backward()
                 ep_loss += float(out["loss"].item())
+                train_step_times_ms.append((time.perf_counter() - t_step) * 1000.0)
 
                 if step_idx % grad_accum == 0 or step_idx == len(train_loader):
                     scaler.unscale_(optimizer)
-                    torch.nn.utils.clip_grad_norm_([p for p in model.parameters() if p.requires_grad], 1.0)
+                    gnorm = float(
+                        torch.nn.utils.clip_grad_norm_([p for p in model.parameters() if p.requires_grad], 1.0).item()
+                    )
+                    if not math.isfinite(gnorm):
+                        all_grads_finite = False
+                    else:
+                        grad_norms.append(gnorm)
                     scaler.step(optimizer)
                     scaler.update()
                     optimizer.zero_grad(set_to_none=True)
                     scheduler.step()
                     opt_steps += 1
+                    total_opt_updates += 1
                     if args.dry_run and opt_steps >= 4:
                         break
 
@@ -483,17 +553,43 @@ def run_flat_confirmatory_ft(args: argparse.Namespace) -> Dict[str, Any]:
                     "train_loss": round(ep_loss / max(1, step_idx), 6),
                     "epoch_time_sec": round(time.perf_counter() - t0, 2),
                     "is_best": is_best,
-                    "val_micro_f1": cur_f1,
+                    "val_strict_micro_f1": cur_f1,
+                    "val_conll_micro_f1": val_ep["metrics"]["conll_micro_f1"],
+                    "val_invalid_transition_rate": val_ep["metrics"]["pred_invalid_transition_rate"],
                     "val_eval_loss": cur_loss,
                     "val_macro_f1": val_ep["metrics"]["macro_f1"],
                     "val_boundary_only_f1": val_ep["metrics"]["boundary_only_f1"],
                 }
             )
             logger.info(
-                "[%s|%s|seed=%d] Ep %d/%d (%.1fs) | val_micro_f1=%.2f%% (best=%.2f%% @ ep %d)",
+                "[%s|%s|seed=%d] Ep %d/%d (%.1fs) | strict_f1=%.2f%% conll_f1=%.2f%% inv_tr=%.4f (best=%.2f%% @ ep %d)",
                 args.dataset, args.arm, args.seed, ep, epochs, history[-1]["epoch_time_sec"],
-                cur_f1 * 100.0, best_val_f1 * 100.0, best_epoch,
+                cur_f1 * 100.0, val_ep["metrics"]["conll_micro_f1"] * 100.0,
+                val_ep["metrics"]["pred_invalid_transition_rate"], best_val_f1 * 100.0, best_epoch,
             )
+
+        mean_step_ms = float(np.mean(train_step_times_ms)) if train_step_times_ms else 0.0
+        total_train_s = sum(train_step_times_ms) / 1000.0
+        est_full_ep_sec = (mean_step_ms / 1000.0) * len(train_loader)
+        gpu_telemetry = {
+            "device_type": device.type,
+            "peak_allocated_vram_mb": round(torch.cuda.max_memory_allocated(device) / (1024 ** 2), 2) if device.type == "cuda" else 0.0,
+            "peak_reserved_vram_mb": round(torch.cuda.max_memory_reserved(device) / (1024 ** 2), 2) if device.type == "cuda" else 0.0,
+            "mean_train_step_ms": round(mean_step_ms, 3),
+            "mean_eval_step_ms": float(val_ep["metrics"]["mean_eval_step_ms"]),
+            "tokens_per_sec": round(total_tokens_processed / max(1e-6, total_train_s), 1),
+            "batch_seq_len_min": int(min(batch_seq_lens)) if batch_seq_lens else 0,
+            "batch_seq_len_mean": round(float(np.mean(batch_seq_lens)), 2) if batch_seq_lens else 0.0,
+            "batch_seq_len_max": int(max(batch_seq_lens)) if batch_seq_lens else 0,
+            "grad_accum_steps": int(grad_accum),
+            "optimizer_updates_executed": int(total_opt_updates),
+            "all_grads_finite": bool(all_grads_finite),
+            "mean_grad_norm": round(float(np.mean(grad_norms)), 4) if grad_norms else 0.0,
+            "fp16_grad_scaler_initial_scale": init_scaler_scale,
+            "fp16_grad_scaler_final_scale": float(scaler.get_scale()) if use_fp16 else 1.0,
+            "estimated_full_epoch_sec_from_measured_steps": round(est_full_ep_sec, 1),
+            "estimated_10_epoch_hours_from_measured_steps": round((est_full_ep_sec * 10.0) / 3600.0, 3),
+        }
 
         if best_state is not None:
             load_compact_trainable_state(model, best_state, map_location=device, strict_trainable=False)
@@ -574,6 +670,7 @@ def run_flat_confirmatory_ft(args: argparse.Namespace) -> Dict[str, Any]:
             "restored_from_checkpoint": restored_from_checkpoint,
         },
         "checkpoint_fp16_fidelity": checkpoint_fp16_fidelity,
+        "gpu_profiling_telemetry": gpu_telemetry,
         "hyperparameters": {
             "backbone_lr": float(args.lr),
             "head_lr": float(args.head_lr),

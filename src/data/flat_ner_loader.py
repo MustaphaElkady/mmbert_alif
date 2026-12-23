@@ -115,12 +115,48 @@ def audit_iob2_transitions(tags: Sequence[str]) -> Dict[str, Any]:
     }
 
 
-def decode_flat_iob2_to_spans(tags: Sequence[str]) -> List[Span]:
-    """Deterministic IOB2 span decoder matching strict entity-level span boundaries.
+def decode_flat_iob2_strict(tags: Sequence[str]) -> List[Span]:
+    """True Strict IOB2 span decoder matching `seqeval(mode='strict', scheme=IOB2)`.
 
-    Invalid IOB2 transition policy (explicitly documented):
-    - `O -> I-X` or `B/I-Y -> I-X` (X != Y): closes any active span and starts a new span
-      of type `X` at the current token (consistent with standard CoNLL/seqeval default IOB2).
+    - An entity MUST begin with `B-X`.
+    - `I-X` extends an active entity ONLY if `cur_type == X`.
+    - Orphan `I-X` (at sentence start, after `O`, or after `B/I-Y` with `Y != X`) closes
+      any active entity and is NOT silently repaired into a new entity.
+    """
+    spans: List[Span] = []
+    cur_start: Optional[int] = None
+    cur_type: Optional[str] = None
+
+    for idx, tag in enumerate(tags):
+        if tag.startswith("B-"):
+            if cur_start is not None and cur_type is not None:
+                spans.append((cur_start, idx, cur_type))
+            cur_start = idx
+            cur_type = tag[2:]
+        elif tag.startswith("I-"):
+            etype = tag[2:]
+            if cur_start is not None and cur_type == etype:
+                continue
+            # Invalid I-X transition: close any active entity, do NOT start a new one
+            if cur_start is not None and cur_type is not None:
+                spans.append((cur_start, idx, cur_type))
+            cur_start, cur_type = None, None
+        else:
+            if cur_start is not None and cur_type is not None:
+                spans.append((cur_start, idx, cur_type))
+            cur_start, cur_type = None, None
+
+    if cur_start is not None and cur_type is not None:
+        spans.append((cur_start, len(tags), cur_type))
+
+    return spans
+
+
+def decode_flat_conll_compatible(tags: Sequence[str]) -> List[Span]:
+    """CoNLL-compatible IOB2 span decoder matching default `seqeval` (`mode=None`).
+
+    Invalid `I-X` transitions (`O -> I-X` or `B/I-Y -> I-X` with `Y != X`) close any
+    active entity and start a new entity of type `X` at the current token.
     """
     spans: List[Span] = []
     cur_start: Optional[int] = None
@@ -155,13 +191,22 @@ def decode_flat_iob2_to_spans(tags: Sequence[str]) -> List[Span]:
     return spans
 
 
-def decode_word_logits_to_flat_spans(
+def decode_flat_iob2_to_spans(tags: Sequence[str], mode: str = "strict") -> List[Span]:
+    """Decode IOB2 tag sequence to spans using `mode='strict'` (default) or `mode='conll'`."""
+    if mode == "strict":
+        return decode_flat_iob2_strict(tags)
+    if mode == "conll":
+        return decode_flat_conll_compatible(tags)
+    raise ValueError(f"Unsupported decode mode '{mode}'. Use 'strict' or 'conll'.")
+
+
+def decode_word_logits_to_word_tags(
     token_logits: torch.Tensor,
     word_ids: Sequence[Optional[int]],
     num_words: int,
     id2label: Dict[int, str],
-) -> List[Span]:
-    """Reconstruct word-level IOB2 predictions from first-subword logits and decode spans."""
+) -> List[str]:
+    """Reconstruct raw word-level IOB2 predictions from first-subword logits without repairing invalid transitions."""
     pred_ids = token_logits.argmax(dim=-1).tolist()
     word_tags: List[str] = ["O"] * num_words
     seen_words = set()
@@ -170,7 +215,19 @@ def decode_word_logits_to_flat_spans(
             continue
         seen_words.add(wid)
         word_tags[wid] = id2label.get(int(pred_ids[tok_idx]), "O")
-    return decode_flat_iob2_to_spans(word_tags)
+    return word_tags
+
+
+def decode_word_logits_to_flat_spans(
+    token_logits: torch.Tensor,
+    word_ids: Sequence[Optional[int]],
+    num_words: int,
+    id2label: Dict[int, str],
+    mode: str = "strict",
+) -> List[Span]:
+    """Reconstruct word-level IOB2 predictions from first-subword logits and decode spans."""
+    word_tags = decode_word_logits_to_word_tags(token_logits, word_ids, num_words, id2label)
+    return decode_flat_iob2_to_spans(word_tags, mode=mode)
 
 
 def _sha256_file(path: Path) -> str:
