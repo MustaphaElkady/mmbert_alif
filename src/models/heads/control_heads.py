@@ -23,6 +23,7 @@ from src.models.heads.multitimescale_alif_head import (
     MultiTimescaleALIFNERHead,
     MultiTimescaleALIFQAHead,
     binary_focal_loss_with_logits,
+    multiclass_focal_cross_entropy,
 )
 
 logger = logging.getLogger(__name__)
@@ -581,10 +582,8 @@ def _compute_ner_loss(
             denom = mask.sum().clamp_min(1.0) * num_labels
             return (elem_loss * mask).sum() / denom
         return elem_loss.mean()
-    return F.cross_entropy(
-        logits.float().view(-1, num_labels),
-        labels.long().view(-1),
-        ignore_index=-100,
+    return multiclass_focal_cross_entropy(
+        logits, labels, focal_gamma=focal_gamma, ignore_index=-100
     )
 
 

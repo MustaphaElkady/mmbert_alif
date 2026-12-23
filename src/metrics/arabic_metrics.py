@@ -342,3 +342,85 @@ def compute_ece(
         "avg_accuracy": round(float(np.mean(acc)), 6),
         "n_samples": int(n),
     }
+
+
+def compute_flat_ner_metrics(
+    gold_spans_list: Sequence[Sequence[Span]],
+    pred_spans_list: Sequence[Sequence[Span]],
+    entity_types: Optional[Sequence[str]] = None,
+) -> Dict[str, Any]:
+    """Strict entity-level Flat NER evaluation (Micro-F1, Macro-F1, Per-Type F1, Boundary-Only F1, Exact Span Acc)."""
+    if len(gold_spans_list) != len(pred_spans_list):
+        raise ValueError(f"Length mismatch: {len(gold_spans_list)} gold vs {len(pred_spans_list)} pred.")
+
+    tp = fp = fn = 0
+    bnd_tp = bnd_fp = bnd_fn = 0
+    exact_sent_matches = 0
+    per_type_tp: Counter = Counter()
+    per_type_fp: Counter = Counter()
+    per_type_fn: Counter = Counter()
+    observed_types: Set[str] = set(entity_types or ())
+
+    for gold_raw, pred_raw in zip(gold_spans_list, pred_spans_list):
+        g_set: Set[Span] = {(int(s[0]), int(s[1]), str(s[2])) for s in gold_raw}
+        p_set: Set[Span] = {(int(s[0]), int(s[1]), str(s[2])) for s in pred_raw}
+        if g_set == p_set:
+            exact_sent_matches += 1
+
+        tp += len(p_set & g_set)
+        fp += len(p_set - g_set)
+        fn += len(g_set - p_set)
+
+        g_bnd = {(s, e) for s, e, _ in g_set}
+        p_bnd = {(s, e) for s, e, _ in p_set}
+        bnd_tp += len(p_bnd & g_bnd)
+        bnd_fp += len(p_bnd - g_bnd)
+        bnd_fn += len(g_bnd - p_bnd)
+
+        for _, _, t in g_set | p_set:
+            observed_types.add(t)
+        for s in p_set & g_set:
+            per_type_tp[s[2]] += 1
+        for s in p_set - g_set:
+            per_type_fp[s[2]] += 1
+        for s in g_set - p_set:
+            per_type_fn[s[2]] += 1
+
+    micro_p, micro_r, micro_f1 = _micro_prf(tp, fp, fn)
+    bnd_p, bnd_r, bnd_f1 = _micro_prf(bnd_tp, bnd_fp, bnd_fn)
+
+    per_type: Dict[str, Dict[str, Any]] = {}
+    type_f1s: List[float] = []
+    for t in sorted(observed_types):
+        ttp, tfp, tfn = int(per_type_tp[t]), int(per_type_fp[t]), int(per_type_fn[t])
+        tp_, tr_, tf1 = _micro_prf(ttp, tfp, tfn)
+        per_type[t] = {
+            "precision": round(tp_, 6),
+            "recall": round(tr_, 6),
+            "f1": round(tf1, 6),
+            "tp": ttp,
+            "fp": tfp,
+            "fn": tfn,
+            "support": ttp + tfn,
+        }
+        if (ttp + tfn) > 0:
+            type_f1s.append(tf1)
+
+    macro_f1 = float(np.mean(type_f1s)) if type_f1s else 0.0
+    exact_span_acc = exact_sent_matches / max(1, len(gold_spans_list))
+    return {
+        "micro_precision": round(micro_p, 6),
+        "micro_recall": round(micro_r, 6),
+        "micro_f1": round(micro_f1, 6),
+        "macro_f1": round(macro_f1, 6),
+        "boundary_precision": round(bnd_p, 6),
+        "boundary_recall": round(bnd_r, 6),
+        "boundary_only_f1": round(bnd_f1, 6),
+        "exact_span_sentence_accuracy": round(exact_span_acc, 6),
+        "tp": int(tp),
+        "fp": int(fp),
+        "fn": int(fn),
+        "total_gold_spans": int(tp + fn),
+        "total_pred_spans": int(tp + fp),
+        "per_entity_type": per_type,
+    }

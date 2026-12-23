@@ -190,6 +190,30 @@ class MultiTimescaleALIFCore(nn.Module):
         }
 
 
+def multiclass_focal_cross_entropy(
+    logits: torch.Tensor,
+    targets: torch.Tensor,
+    focal_gamma: float = 1.0,
+    ignore_index: int = -100,
+) -> torch.Tensor:
+    """FP32 Multiclass Focal Cross-Entropy for Flat BIO NER (no binary pos_weight transfer).
+
+    L_t = -(1 - p_t)^gamma * log(p_t) averaged over valid (targets != ignore_index) tokens.
+    When focal_gamma == 0.0, reduces exactly to standard F.cross_entropy.
+    """
+    flat_logits = logits.float().view(-1, logits.size(-1))
+    flat_targets = targets.long().view(-1)
+    valid = flat_targets != ignore_index
+    if not valid.any():
+        return flat_logits.sum() * 0.0
+    ce = F.cross_entropy(flat_logits[valid], flat_targets[valid], reduction="none")
+    if focal_gamma > 0.0:
+        pt = torch.exp(-ce).clamp(1e-7, 1.0)
+        loss = ((1.0 - pt) ** float(focal_gamma)) * ce
+        return loss.mean()
+    return ce.mean()
+
+
 class MultiTimescaleALIFNERHead(nn.Module):
     """Multi-Timescale ALIF Boundary Recovery Head for Wojood Flat & Nested NER."""
 
@@ -263,10 +287,8 @@ class MultiTimescaleALIFNERHead(nn.Module):
                 else:
                     loss = elem_loss.mean()
             else:
-                loss = F.cross_entropy(
-                    logits.float().view(-1, self.num_labels),
-                    labels.long().view(-1),
-                    ignore_index=-100,
+                loss = multiclass_focal_cross_entropy(
+                    logits, labels, focal_gamma=self.focal_gamma, ignore_index=-100
                 )
 
         return {

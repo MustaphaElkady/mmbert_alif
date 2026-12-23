@@ -1,0 +1,30 @@
+# Confirmatory v1 Config — WikiANN Arabic (unimelb-nlp/wikiann, config=ar)
+dataset: "wikiann_ar"
+hf_dataset_id: "unimelb-nlp/wikiann"
+config_name: "ar"
+pinned_revision: "f0a3be6dc5564c0cc4150bb660144800a1f539d4"
+model_name_or_path: "jhu-clsp/mmbert-base"
+task_type: "flat_ner_iob2"
+
+training:
+  epochs: 10
+  batch_size: 8
+  eval_batch_size: 16
+  grad_accum: 2
+  backbone_lr: 2.0e-5
+  head_lr: 2.0e-4
+  weight_decay: 0.01
+  warmup_ratio: 0.10
+  focal_gamma: 1.0
+  max_length: 512
+  fp16: true
+  attn_implementation: "sdpa"
+  freeze_embeddings: true
+  gradient_checkpointing: true
+  seeds: [42, 102, 202]
+  noise_seeds: [301, 302, 303]
+  noise_grid: [0.00, 0.05, 0.10, 0.15, 0.20, 0.25, 0.30]
+  practical_equivalence_margin_pts: 0.50
+
+output_dir: "results/confirmatory_wikiann_ar_v1"
+hf_stage_prefix: "confirmatory_wikiann_ar_v1"
