@@ -73,6 +73,14 @@ from src.train_baseline import (
     seed_everything,
     str2bool,
 )
+from src.utils.amp_training import (
+    AMPStepController,
+    GPUPhaseTimer,
+    _sync_if_cuda,
+    build_deterministic_train_loader,
+    snapshot_trainable_params,
+    verify_trainable_params_changed,
+)
 from src.utils.hf_checkpoint import (
     extract_compact_trainable_state,
     load_compact_trainable_state,
@@ -150,6 +158,7 @@ def evaluate_flat_ner_with_paired_counts(
     eval_step_times: List[float] = []
 
     for batch in loader:
+        _sync_if_cuda(device)
         t_ev = time.perf_counter()
         input_ids = batch["input_ids"].to(device, non_blocking=True)
         attention_mask = batch["attention_mask"].to(device, non_blocking=True)
@@ -157,6 +166,7 @@ def evaluate_flat_ner_with_paired_counts(
 
         with get_amp_autocast(device, use_fp16):
             out = model(input_ids=input_ids, attention_mask=attention_mask, labels=labels)
+        _sync_if_cuda(device)
         eval_step_times.append((time.perf_counter() - t_ev) * 1000.0)
 
         if out.get("loss") is not None:
@@ -224,6 +234,7 @@ def evaluate_flat_ner_with_paired_counts(
     ece_m = compute_ece(ece_confs, ece_accs, n_bins=15) if ece_confs else {"ece": 0.0}
     inv_total = pred_o_to_i + pred_mismatch_i
     return {
+        "eval_step_times_ms": eval_step_times,
         "metrics": {
             "eval_loss": round(total_loss / max(1, n_batches), 6),
             "primary_metric_convention": "strict_iob2_seqeval",
@@ -334,6 +345,8 @@ def parse_flat_args() -> argparse.Namespace:
     parser.add_argument("--skip_if_complete", type=str2bool, default=False)
     parser.add_argument("--practical_equivalence_margin_pts", type=float, default=0.50)
     parser.add_argument("--dry_run", action="store_true")
+    parser.add_argument("--dry_run_successful_updates", type=int, default=20)
+    parser.add_argument("--dry_run_max_attempts", type=int, default=60)
     parser.add_argument("--tiny_dummy_model", action="store_true")
     return parser.parse_args()
 
@@ -344,6 +357,17 @@ def run_flat_confirmatory_ft(args: argparse.Namespace) -> Dict[str, Any]:
     )
     t_total = time.perf_counter()
     out_dir = Path(args.output_dir) / f"{args.arm}_seed{args.seed}"
+
+    # Guard against accidental overwrite of protected historical Wojood or original v1 dry-run directories (before mkdir!)
+    out_resolved = out_dir.resolve()
+    out_str = str(out_resolved).replace("\\", "/")
+    out_parts = set(out_resolved.parts)
+    if any(
+        tok in out_str
+        for tok in ("confirmatory_wojood_v2", "pilot_wojood_falsification_v1", "audit_pilot_v1", "/hpc_wojood_")
+    ) or bool(out_parts.intersection({"confirmatory_anercorp_v1_dryrun", "confirmatory_wikiann_ar_v1_dryrun"})):
+        raise ValueError(f"Refusing to write Flat NER results into protected historical directory: {out_dir}")
+
     out_dir.mkdir(parents=True, exist_ok=True)
 
     eval_only_checkpoint = getattr(args, "eval_only_checkpoint", None)
@@ -354,11 +378,6 @@ def run_flat_confirmatory_ft(args: argparse.Namespace) -> Dict[str, Any]:
     if bool(getattr(args, "skip_if_complete", False)) and (out_dir / summary_fname).is_file() and (out_dir / counts_fname).is_file():
         logger.info("Verified completed run already exists at %s — skipping safely.", out_dir)
         return json.loads((out_dir / summary_fname).read_text(encoding="utf-8"))
-
-    # Guard against accidental overwrite of protected historical Wojood directories
-    out_str = str(out_dir.resolve()).replace("\\", "/")
-    if "confirmatory_wojood_v2" in out_str or "pilot_wojood_falsification_v1" in out_str or "/hpc_wojood_" in out_str:
-        raise ValueError(f"Refusing to write Flat NER results into protected historical directory: {out_dir}")
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     use_fp16 = bool(args.fp16) and device.type == "cuda"
@@ -435,7 +454,10 @@ def run_flat_confirmatory_ft(args: argparse.Namespace) -> Dict[str, Any]:
 
     pad_id = getattr(tokenizer, "pad_token_id", 0) or 0
     epochs = 1 if args.dry_run else int(args.epochs)
-    grad_accum = 1 if args.dry_run else int(args.grad_accum)
+    grad_accum = max(1, int(args.grad_accum))  # Preserved identically in dry_run and full training!
+    dry_run_target_updates = int(getattr(args, "dry_run_successful_updates", 20))
+    dry_run_max_attempts = int(getattr(args, "dry_run_max_attempts", 60))
+
     best_val_f1 = -1.0
     best_val_loss = float("inf")
     best_epoch = 0
@@ -443,7 +465,14 @@ def run_flat_confirmatory_ft(args: argparse.Namespace) -> Dict[str, Any]:
     history: List[Dict[str, Any]] = []
     steps_per_epoch = 0
     restored_from_checkpoint: Optional[str] = None
+    amp_telemetry: Dict[str, Any] = {}
+    param_change_report: Dict[str, Any] = {}
+    data_ordering_audit: Dict[str, Any] = {}
     gpu_telemetry: Dict[str, Any] = {}
+    phase_timer = GPUPhaseTimer(warmup_steps=3)
+    val_clean_sec = 0.0
+    val_noisy_sec = 0.0
+    fp16_check_sec = 0.0
 
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats(device)
@@ -459,137 +488,194 @@ def run_flat_confirmatory_ft(args: argparse.Namespace) -> Dict[str, Any]:
         restored_from_checkpoint = str(eval_only_checkpoint)
     else:
         train_ds = FlatNERDataset(train_ex, tokenizer, schema, max_length=max_len)
-        train_loader = DataLoader(
-            train_ds,
-            batch_size=int(args.batch_size),
-            shuffle=True,
-            num_workers=0 if (args.dry_run or device.type == "cpu") else 2,
-            pin_memory=(device.type == "cuda"),
-            collate_fn=partial(flat_ner_collate_fn, pad_token_id=pad_id),
-        )
-        steps_per_epoch = 4 if args.dry_run else max(1, math.ceil(len(train_loader) / grad_accum))
+        collate = partial(flat_ner_collate_fn, pad_token_id=pad_id)
+        num_workers = 0 if (args.dry_run or device.type == "cpu") else 2
+        total_microbatches_per_epoch = math.ceil(len(train_ds) / max(1, int(args.batch_size)))
+        steps_per_epoch = max(1, math.ceil(total_microbatches_per_epoch / grad_accum))
+        planned_total_steps = dry_run_target_updates if args.dry_run else (steps_per_epoch * epochs)
+
+        trainable_params = [p for p in model.parameters() if p.requires_grad]
+        init_param_snap = snapshot_trainable_params(model) if args.dry_run else {}
+
         optimizer, scheduler = build_optimizer_and_scheduler(
             model=model,
             backbone_lr=float(args.lr),
             head_lr=float(args.head_lr),
             weight_decay=float(args.weight_decay),
-            total_steps=steps_per_epoch * epochs,
+            total_steps=planned_total_steps,
             warmup_ratio=float(args.warmup_ratio),
         )
         scaler = create_grad_scaler(device, use_fp16)
-        init_scaler_scale = float(scaler.get_scale()) if use_fp16 else 1.0
-        train_step_times_ms: List[float] = []
-        batch_seq_lens: List[int] = []
-        total_tokens_processed = 0
-        grad_norms: List[float] = []
-        all_grads_finite = True
-        total_opt_updates = 0
+        amp_ctrl = AMPStepController(
+            optimizer=optimizer,
+            scheduler=scheduler,
+            scaler=scaler,
+            use_fp16=use_fp16,
+            max_grad_norm=1.0,
+        )
 
-        for ep in range(1, epochs + 1):
-            model.train()
-            optimizer.zero_grad(set_to_none=True)
-            ep_loss, opt_steps = 0.0, 0
-            t0 = time.perf_counter()
+        try:
+            ep = 0
+            dry_done = False
+            consecutive_nonfinite_loss = 0
+            while (not dry_done and ep < 50) if args.dry_run else (ep < epochs):
+                ep += 1
+                train_loader, order_meta = build_deterministic_train_loader(
+                    dataset=train_ds,
+                    batch_size=int(args.batch_size),
+                    seed=int(args.seed),
+                    epoch=ep,
+                    collate_fn=collate,
+                    num_workers=num_workers,
+                    pin_memory=(device.type == "cuda"),
+                )
+                if ep == 1:
+                    data_ordering_audit = order_meta
 
-            for step_idx, batch in enumerate(train_loader, start=1):
-                t_step = time.perf_counter()
+                model.train()
+                optimizer.zero_grad(set_to_none=True)
+                ep_loss = 0.0
+                micro_count = 0
+                t0 = time.perf_counter()
+                total_batches = len(train_loader)
+                it = iter(train_loader)
+                t_e2e_win_start = time.perf_counter()
+
+                for step_idx in range(1, total_batches + 1):
+                    t_dl0 = time.perf_counter()
+                    batch = next(it)
+                    phase_timer.data_load_ms.append((time.perf_counter() - t_dl0) * 1000.0)
+
+                    if hasattr(model, "set_gamma_scale"):
+                        if ep == 1 and not args.dry_run:
+                            prog = min(1.0, float(amp_ctrl.successful_optimizer_steps) / float(max(1, steps_per_epoch)))
+                            model.set_gamma_scale(0.1 + 0.9 * prog)
+                        elif args.dry_run:
+                            prog = min(1.0, float(amp_ctrl.successful_optimizer_steps) / float(max(1, dry_run_target_updates)))
+                            model.set_gamma_scale(0.1 + 0.9 * prog)
+                        else:
+                            model.set_gamma_scale(1.0)
+
+                    in_ids = batch["input_ids"].to(device, non_blocking=True)
+                    att_m = batch["attention_mask"].to(device, non_blocking=True)
+                    lbls = batch["labels"].to(device, non_blocking=True)
+                    phase_timer.batch_seq_lens.append(int(in_ids.size(1)))
+                    phase_timer.total_tokens += int(att_m.sum().item())
+
+                    window_start = ((step_idx - 1) // grad_accum) * grad_accum
+                    window_size = min(grad_accum, total_batches - window_start)
+
+                    _sync_if_cuda(device)
+                    t_fwd0 = time.perf_counter()
+                    with get_amp_autocast(device, use_fp16):
+                        out = model(input_ids=in_ids, attention_mask=att_m, labels=lbls)
+                        raw_loss = out["loss"]
+                    _sync_if_cuda(device)
+                    phase_timer.forward_ms.append((time.perf_counter() - t_fwd0) * 1000.0)
+
+                    if not torch.isfinite(raw_loss):
+                        amp_ctrl.record_nonfinite_loss()
+                        consecutive_nonfinite_loss += 1
+                        optimizer.zero_grad(set_to_none=True)
+                        if consecutive_nonfinite_loss >= 3:
+                            raise RuntimeError(
+                                f"Persistent nonfinite loss detected ({consecutive_nonfinite_loss} consecutive microbatches)."
+                            )
+                        continue
+                    consecutive_nonfinite_loss = 0
+
+                    scaled_loss = raw_loss / float(window_size)
+                    _sync_if_cuda(device)
+                    t_bwd0 = time.perf_counter()
+                    scaler.scale(scaled_loss).backward()
+                    _sync_if_cuda(device)
+                    phase_timer.backward_ms.append((time.perf_counter() - t_bwd0) * 1000.0)
+
+                    ep_loss += float(raw_loss.item())
+                    micro_count += 1
+
+                    is_window_end = (step_idx % grad_accum == 0) or (step_idx == total_batches)
+                    if is_window_end:
+                        step_res = amp_ctrl.step_window(trainable_params, device)
+                        phase_timer.clip_ms.append(step_res["clip_ms"])
+                        phase_timer.optimizer_ms.append(step_res["optimizer_ms"])
+                        phase_timer.end_to_end_update_ms.append((time.perf_counter() - t_e2e_win_start) * 1000.0)
+                        t_e2e_win_start = time.perf_counter()
+
+                        if args.dry_run:
+                            if amp_ctrl.successful_optimizer_steps >= dry_run_target_updates:
+                                dry_done = True
+                                break
+                            if amp_ctrl.attempted_optimizer_steps >= dry_run_max_attempts:
+                                raise RuntimeError(
+                                    f"Dry-run failed: reached max_attempts={dry_run_max_attempts} with only "
+                                    f"{amp_ctrl.successful_optimizer_steps}/{dry_run_target_updates} successful updates "
+                                    f"(skipped={amp_ctrl.skipped_optimizer_steps})."
+                                )
+
+                if args.dry_run and not dry_done:
+                    continue
+
                 if hasattr(model, "set_gamma_scale"):
-                    if ep == 1:
-                        model.set_gamma_scale(0.1 + 0.9 * min(1.0, float(opt_steps) / float(max(1, steps_per_epoch))))
-                    else:
-                        model.set_gamma_scale(1.0)
+                    model.set_gamma_scale(1.0)
 
-                in_ids = batch["input_ids"].to(device, non_blocking=True)
-                att_m = batch["attention_mask"].to(device, non_blocking=True)
-                lbls = batch["labels"].to(device, non_blocking=True)
-                batch_seq_lens.append(int(in_ids.size(1)))
-                total_tokens_processed += int(att_m.sum().item())
+                _sync_if_cuda(device)
+                t_val0 = time.perf_counter()
+                val_ep = evaluate_flat_ner_with_paired_counts(
+                    model, val_ex, tokenizer, schema, max_len, int(args.eval_batch_size), device, use_fp16, split_tag="val"
+                )
+                _sync_if_cuda(device)
+                val_clean_sec = time.perf_counter() - t_val0
+                phase_timer.eval_batch_ms.extend(val_ep.get("eval_step_times_ms", []))
 
-                with get_amp_autocast(device, use_fp16):
-                    out = model(input_ids=in_ids, attention_mask=att_m, labels=lbls)
-                    loss = out["loss"] / grad_accum
-                scaler.scale(loss).backward()
-                ep_loss += float(out["loss"].item())
-                train_step_times_ms.append((time.perf_counter() - t_step) * 1000.0)
-
-                if step_idx % grad_accum == 0 or step_idx == len(train_loader):
-                    scaler.unscale_(optimizer)
-                    gnorm = float(
-                        torch.nn.utils.clip_grad_norm_([p for p in model.parameters() if p.requires_grad], 1.0).item()
+                cur_f1 = float(val_ep["metrics"]["micro_f1"])
+                cur_loss = float(val_ep["metrics"]["eval_loss"])
+                is_best = _is_better_checkpoint(cur_f1, cur_loss, best_val_f1, best_val_loss)
+                if is_best:
+                    best_val_f1 = cur_f1
+                    best_val_loss = cur_loss
+                    best_epoch = ep
+                    best_state = extract_compact_trainable_state(
+                        model, epoch=ep, global_step=amp_ctrl.successful_optimizer_steps, best_metric=best_val_f1, fp16_matrices=False
                     )
-                    if not math.isfinite(gnorm):
-                        all_grads_finite = False
-                    else:
-                        grad_norms.append(gnorm)
-                    scaler.step(optimizer)
-                    scaler.update()
-                    optimizer.zero_grad(set_to_none=True)
-                    scheduler.step()
-                    opt_steps += 1
-                    total_opt_updates += 1
-                    if args.dry_run and opt_steps >= 4:
-                        break
 
-            if hasattr(model, "set_gamma_scale"):
-                model.set_gamma_scale(1.0)
-
-            val_ep = evaluate_flat_ner_with_paired_counts(
-                model, val_ex, tokenizer, schema, max_len, int(args.eval_batch_size), device, use_fp16, split_tag="val"
-            )
-            cur_f1 = float(val_ep["metrics"]["micro_f1"])
-            cur_loss = float(val_ep["metrics"]["eval_loss"])
-            is_best = _is_better_checkpoint(cur_f1, cur_loss, best_val_f1, best_val_loss)
-            if is_best:
-                best_val_f1 = cur_f1
-                best_val_loss = cur_loss
-                best_epoch = ep
-                best_state = extract_compact_trainable_state(
-                    model, epoch=ep, global_step=ep * steps_per_epoch, best_metric=best_val_f1, fp16_matrices=False
+                history.append(
+                    {
+                        "epoch": ep,
+                        "train_loss": round(ep_loss / max(1, micro_count), 6),
+                        "epoch_time_sec": round(time.perf_counter() - t0, 2),
+                        "is_best": is_best,
+                        "successful_optimizer_steps": amp_ctrl.successful_optimizer_steps,
+                        "skipped_optimizer_steps": amp_ctrl.skipped_optimizer_steps,
+                        "val_strict_micro_f1": cur_f1,
+                        "val_conll_micro_f1": val_ep["metrics"]["conll_micro_f1"],
+                        "val_invalid_transition_rate": val_ep["metrics"]["pred_invalid_transition_rate"],
+                        "val_eval_loss": cur_loss,
+                        "val_macro_f1": val_ep["metrics"]["macro_f1"],
+                        "val_boundary_only_f1": val_ep["metrics"]["boundary_only_f1"],
+                    }
+                )
+                logger.info(
+                    "[%s|%s|seed=%d] Ep %d | succ=%d skip=%d | strict_f1=%.2f%% conll_f1=%.2f%% (best=%.2f%% @ ep %d)",
+                    args.dataset, args.arm, args.seed, ep,
+                    amp_ctrl.successful_optimizer_steps, amp_ctrl.skipped_optimizer_steps,
+                    cur_f1 * 100.0, val_ep["metrics"]["conll_micro_f1"] * 100.0, best_val_f1 * 100.0, best_epoch,
                 )
 
-            history.append(
-                {
-                    "epoch": ep,
-                    "train_loss": round(ep_loss / max(1, step_idx), 6),
-                    "epoch_time_sec": round(time.perf_counter() - t0, 2),
-                    "is_best": is_best,
-                    "val_strict_micro_f1": cur_f1,
-                    "val_conll_micro_f1": val_ep["metrics"]["conll_micro_f1"],
-                    "val_invalid_transition_rate": val_ep["metrics"]["pred_invalid_transition_rate"],
-                    "val_eval_loss": cur_loss,
-                    "val_macro_f1": val_ep["metrics"]["macro_f1"],
-                    "val_boundary_only_f1": val_ep["metrics"]["boundary_only_f1"],
-                }
-            )
-            logger.info(
-                "[%s|%s|seed=%d] Ep %d/%d (%.1fs) | strict_f1=%.2f%% conll_f1=%.2f%% inv_tr=%.4f (best=%.2f%% @ ep %d)",
-                args.dataset, args.arm, args.seed, ep, epochs, history[-1]["epoch_time_sec"],
-                cur_f1 * 100.0, val_ep["metrics"]["conll_micro_f1"] * 100.0,
-                val_ep["metrics"]["pred_invalid_transition_rate"], best_val_f1 * 100.0, best_epoch,
-            )
+            if args.dry_run:
+                param_change_report = verify_trainable_params_changed(model, init_param_snap)
+                if amp_ctrl.successful_optimizer_steps == 0:
+                    raise RuntimeError("Dry-run failed: zero successful optimizer updates occurred.")
+                if amp_ctrl.successful_positive_lr_updates == 0:
+                    raise RuntimeError("Dry-run failed: zero positive-LR optimizer updates occurred.")
+                if amp_ctrl.scheduler_steps != amp_ctrl.successful_optimizer_steps:
+                    raise RuntimeError("Dry-run failed: scheduler_steps != successful_optimizer_steps.")
+                if not param_change_report["parameters_changed"]:
+                    raise RuntimeError("Dry-run failed: trainable parameters did not change after optimizer updates.")
 
-        mean_step_ms = float(np.mean(train_step_times_ms)) if train_step_times_ms else 0.0
-        total_train_s = sum(train_step_times_ms) / 1000.0
-        est_full_ep_sec = (mean_step_ms / 1000.0) * len(train_loader)
-        gpu_telemetry = {
-            "device_type": device.type,
-            "peak_allocated_vram_mb": round(torch.cuda.max_memory_allocated(device) / (1024 ** 2), 2) if device.type == "cuda" else 0.0,
-            "peak_reserved_vram_mb": round(torch.cuda.max_memory_reserved(device) / (1024 ** 2), 2) if device.type == "cuda" else 0.0,
-            "mean_train_step_ms": round(mean_step_ms, 3),
-            "mean_eval_step_ms": float(val_ep["metrics"]["mean_eval_step_ms"]),
-            "tokens_per_sec": round(total_tokens_processed / max(1e-6, total_train_s), 1),
-            "batch_seq_len_min": int(min(batch_seq_lens)) if batch_seq_lens else 0,
-            "batch_seq_len_mean": round(float(np.mean(batch_seq_lens)), 2) if batch_seq_lens else 0.0,
-            "batch_seq_len_max": int(max(batch_seq_lens)) if batch_seq_lens else 0,
-            "grad_accum_steps": int(grad_accum),
-            "optimizer_updates_executed": int(total_opt_updates),
-            "all_grads_finite": bool(all_grads_finite),
-            "mean_grad_norm": round(float(np.mean(grad_norms)), 4) if grad_norms else 0.0,
-            "fp16_grad_scaler_initial_scale": init_scaler_scale,
-            "fp16_grad_scaler_final_scale": float(scaler.get_scale()) if use_fp16 else 1.0,
-            "estimated_full_epoch_sec_from_measured_steps": round(est_full_ep_sec, 1),
-            "estimated_10_epoch_hours_from_measured_steps": round((est_full_ep_sec * 10.0) / 3600.0, 3),
-        }
+            amp_telemetry = amp_ctrl.to_dict()
+        finally:
+            amp_ctrl.close()
 
         if best_state is not None:
             load_compact_trainable_state(model, best_state, map_location=device, strict_trainable=False)
@@ -603,10 +689,12 @@ def run_flat_confirmatory_ft(args: argparse.Namespace) -> Dict[str, Any]:
     checkpoint_fp16_fidelity: Optional[Dict[str, Any]] = None
     local_ckpt_path = out_dir / "best_trainable_fp16.pt"
     if not eval_only_mode and best_state is not None:
+        _sync_if_cuda(device)
+        t_fp0 = time.perf_counter()
         compact_fp16 = extract_compact_trainable_state(
             model,
             epoch=best_epoch,
-            global_step=best_epoch * steps_per_epoch,
+            global_step=amp_telemetry.get("successful_optimizer_steps", best_epoch * steps_per_epoch),
             best_metric=best_val_f1,
             metrics=val_clean_best["metrics"],
             fp16_matrices=True,
@@ -615,6 +703,8 @@ def run_flat_confirmatory_ft(args: argparse.Namespace) -> Dict[str, Any]:
         val_fp16_rt = evaluate_flat_ner_with_paired_counts(
             model, val_ex, tokenizer, schema, max_len, int(args.eval_batch_size), device, use_fp16, split_tag="val"
         )
+        _sync_if_cuda(device)
+        fp16_check_sec = time.perf_counter() - t_fp0
         f1_32 = float(val_clean_best["metrics"]["micro_f1"])
         f1_16 = float(val_fp16_rt["metrics"]["micro_f1"])
         checkpoint_fp16_fidelity = {
@@ -626,11 +716,26 @@ def run_flat_confirmatory_ft(args: argparse.Namespace) -> Dict[str, Any]:
         if bool(args.save_local_checkpoint):
             torch.save(compact_fp16, local_ckpt_path)
 
+    _sync_if_cuda(device)
+    t_vn0 = time.perf_counter()
     val_noisy_best: Dict[str, Any] = {}
     for ns in args.noise_seeds:
         noisy_val = perturb_flat_ner_examples(val_ex, noise_prob=float(args.noise_prob), seed=int(ns))
         val_noisy_best[str(ns)] = evaluate_flat_ner_with_paired_counts(
             model, noisy_val, tokenizer, schema, max_len, int(args.eval_batch_size), device, use_fp16, split_tag="val"
+        )
+    _sync_if_cuda(device)
+    val_noisy_sec = time.perf_counter() - t_vn0
+
+    if not eval_only_mode:
+        gpu_telemetry = phase_timer.to_dict(
+            device=device,
+            num_train_updates_per_epoch=steps_per_epoch,
+            val_clean_sec=val_clean_sec,
+            val_noisy_sec=val_noisy_sec,
+            fp16_check_sec=fp16_check_sec,
+            total_wall_sec=time.perf_counter() - t_total,
+            planned_epochs=int(args.epochs),
         )
 
     test_results: Optional[Dict[str, Any]] = None
@@ -670,6 +775,9 @@ def run_flat_confirmatory_ft(args: argparse.Namespace) -> Dict[str, Any]:
             "restored_from_checkpoint": restored_from_checkpoint,
         },
         "checkpoint_fp16_fidelity": checkpoint_fp16_fidelity,
+        "amp_telemetry": amp_telemetry,
+        "parameter_change_verification": param_change_report,
+        "data_ordering_audit": data_ordering_audit,
         "gpu_profiling_telemetry": gpu_telemetry,
         "hyperparameters": {
             "backbone_lr": float(args.lr),
@@ -733,14 +841,14 @@ def run_flat_confirmatory_ft(args: argparse.Namespace) -> Dict[str, Any]:
     with gzip.open(counts_gz, "wt", encoding="utf-8") as gz:
         json.dump(counts_payload, gz)
 
-    if not eval_only_mode and args.hf_backup_repo and os.environ.get("HF_TOKEN"):
+    if not eval_only_mode and not args.dry_run and args.hf_backup_repo and os.environ.get("HF_TOKEN"):
         upload_compact_checkpoint_to_hf(
             model,
             repo_id=args.hf_backup_repo,
             stage_prefix=hf_prefix,
             run_subdir=unique_subdir,
             epoch=best_epoch,
-            global_step=best_epoch * steps_per_epoch,
+            global_step=amp_telemetry.get("successful_optimizer_steps", best_epoch * steps_per_epoch),
             best_metric=best_val_f1,
             metrics=val_clean_best["metrics"],
             is_best=True,

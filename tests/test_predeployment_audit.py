@@ -216,18 +216,25 @@ def test_gpu_dry_run_telemetry_fields_recorded(tmp_path: Path):
             save_local_checkpoint=False, eval_only_checkpoint=None, skip_if_complete=False,
             hf_backup_repo=None, hf_stage_prefix="confirmatory_wikiann_ar_v1",
             practical_equivalence_margin_pts=0.50, output_dir=str(tmp_path / "dry"),
-            dry_run=True, tiny_dummy_model=True,
+            dry_run=True, dry_run_successful_updates=4, dry_run_max_attempts=12,
+            tiny_dummy_model=True,
         )
     )
     tel = res["gpu_profiling_telemetry"]
+    amp = res["amp_telemetry"]
+    pchk = res["parameter_change_verification"]
+    ord_aud = res["data_ordering_audit"]
     for k in (
-        "peak_allocated_vram_mb", "peak_reserved_vram_mb", "mean_train_step_ms",
-        "mean_eval_step_ms", "tokens_per_sec", "batch_seq_len_min", "batch_seq_len_mean",
-        "batch_seq_len_max", "grad_accum_steps", "optimizer_updates_executed",
-        "all_grads_finite", "mean_grad_norm", "fp16_grad_scaler_initial_scale",
-        "estimated_full_epoch_sec_from_measured_steps",
+        "peak_allocated_vram_mb", "peak_reserved_vram_mb", "data_load_ms",
+        "forward_ms", "backward_ms", "clip_ms", "optimizer_ms",
+        "end_to_end_update_ms", "eval_batch_ms", "tokens_per_sec",
+        "batch_seq_len_distribution", "estimated_full_training_breakdown",
     ):
         assert k in tel
-    assert tel["all_grads_finite"] is True and tel["optimizer_updates_executed"] == 4
+    assert amp["successful_optimizer_steps"] == 4
+    assert amp["scheduler_steps"] == 4
+    assert amp["invariants_verified"] is True
+    assert pchk["parameters_changed"] is True
+    assert len(ord_aud["full_epoch_sample_order_sha256"]) == 64
     assert "pred_invalid_transition_rate" in res["val_clean_metrics"]
     assert "conll_micro_f1" in res["val_clean_metrics"]

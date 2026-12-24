@@ -198,7 +198,8 @@ def test_flat_confirmatory_dry_run_fp16_fidelity_eval_only_and_history_guard(tmp
         warmup_ratio=0.1, dropout=0.1, focal_gamma=1.0, branch_hidden_dim=16, fused_dim=32,
         seed=42, noise_prob=0.20, noise_seeds=[301, 302], hf_backup_repo=None,
         hf_stage_prefix="confirmatory_anercorp_v1", skip_if_complete=False,
-        practical_equivalence_margin_pts=0.50, dry_run=True, tiny_dummy_model=True,
+        practical_equivalence_margin_pts=0.50, dry_run=True,
+        dry_run_successful_updates=4, dry_run_max_attempts=12, tiny_dummy_model=True,
     )
     out_root = tmp_path / "confirmatory_anercorp_v1"
     tr = run_flat_confirmatory_ft(

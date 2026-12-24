@@ -50,10 +50,10 @@ HF_STAGE_PREFIX="confirmatory_wikiann_ar_v1"
 HF_REPO_ARG="${HF_BACKUP_REPO}"
 EXTRA_FLAGS=(--skip_if_complete True)
 if [ "${DRY_RUN}" = "1" ]; then
-    OUT_ROOT="results/confirmatory_wikiann_ar_v1_dryrun"
-    HF_STAGE_PREFIX="confirmatory_wikiann_ar_v1_dryrun"
+    OUT_ROOT="results/confirmatory_wikiann_ar_v1_dryrun_v2"
+    HF_STAGE_PREFIX="confirmatory_wikiann_ar_v1_dryrun_v2"
     HF_REPO_ARG=""
-    EXTRA_FLAGS=(--dry_run --skip_if_complete False)
+    EXTRA_FLAGS=(--dry_run --dry_run_successful_updates 20 --dry_run_max_attempts 60 --skip_if_complete False)
 fi
 mkdir -p "${OUT_ROOT}"
 
