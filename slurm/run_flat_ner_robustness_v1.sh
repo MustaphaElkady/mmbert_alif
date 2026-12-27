@@ -38,10 +38,10 @@ if [ ! -f "${PYDEPS}/.ready" ]; then
 fi
 export PYTHONPATH="${PYDEPS}:${PYTHONPATH:-}"
 
-# Usage: sbatch slurm/run_flat_ner_robustness_v1.sh {anercorp|wikiann_ar} {val|test}
+# Usage: sbatch slurm/run_flat_ner_robustness_v1.sh {anercorp|wikiann_ar} {val|test} [ckpt_template]
 DATASET=${1:-anercorp}
 SPLIT=${2:-test}
-CKPT_TPL="results/confirmatory_${DATASET}_v1/{arm}_seed{seed}/best_trainable_fp16.pt"
+CKPT_TPL=${3:-"hf://${HF_BACKUP_REPO}/confirmatory_${DATASET}_v1/{arm}_seed{seed}/best_trainable_fp16.pt"}
 
 python3 src/eval/robustness_curves.py \
     --dataset "${DATASET}" \

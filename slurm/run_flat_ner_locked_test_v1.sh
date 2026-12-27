@@ -4,7 +4,7 @@
 #SBATCH --gres=gpu:a100_1g.20gb:1
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=48G
-#SBATCH --time=02:00:00
+#SBATCH --time=04:00:00
 #SBATCH --output=logs/flat_test_v1_%j.out
 #SBATCH --error=logs/flat_test_v1_%j.err
 
@@ -39,9 +39,9 @@ fi
 export PYTHONPATH="${PYDEPS}:${PYTHONPATH:-}"
 
 # Unified One-Shot Locked Held-Out TEST Evaluation (Clean + p=0.05..0.30 + 3 Policies + 5000-rep Bootstrap, ZERO RETRAINING)
-# Usage: sbatch slurm/run_flat_ner_locked_test_v1.sh {anercorp|wikiann_ar}
+# Usage: sbatch slurm/run_flat_ner_locked_test_v1.sh {anercorp|wikiann_ar} [ckpt_template]
 DATASET=${1:-anercorp}
-CKPT_TPL="results/confirmatory_${DATASET}_v1/{arm}_seed{seed}/best_trainable_fp16.pt"
+CKPT_TPL=${2:-"hf://${HF_BACKUP_REPO}/confirmatory_${DATASET}_v1/{arm}_seed{seed}/best_trainable_fp16.pt"}
 
 python3 src/eval/locked_flat_test_eval.py \
     --dataset "${DATASET}" \
