@@ -155,14 +155,47 @@ class MultiTimescaleALIFCore(nn.Module):
         self.fast_branch.set_gamma_scale(scale)
         self.slow_branch.set_gamma_scale(scale)
 
+    @staticmethod
+    def _gather_bidirectional_endpoints(
+        tensor_2h: torch.Tensor,
+        orig_to_exp: list,
+        orig_seq_len: int,
+    ) -> torch.Tensor:
+        """Direction-aware endpoint readout before fusion for expanded `[B, L_exp, 2H]` tensors:
+        - Forward half `[0:H]` is sampled at `e - 1` (completion of forward pass over repeated token).
+        - Backward half `[H:2H]` is sampled at `s` (completion of backward pass in original order).
+        """
+        bsz, _, two_h = tensor_2h.shape
+        half_h = two_h // 2
+        out = torch.zeros((bsz, orig_seq_len, two_h), dtype=tensor_2h.dtype, device=tensor_2h.device)
+        for b, ranges in enumerate(orig_to_exp):
+            for t, (s, e) in enumerate(ranges):
+                if t >= orig_seq_len:
+                    break
+                out[b, t, :half_h] = tensor_2h[b, e - 1, :half_h]
+                out[b, t, half_h:] = tensor_2h[b, s, half_h:]
+        return out
+
     def forward(
         self,
         hidden_states: torch.Tensor,
         attention_mask: Optional[torch.Tensor] = None,
         stats_mask: Optional[torch.Tensor] = None,
+        step_k: Optional[torch.Tensor] = None,
+        time_norm_mode: str = "none",
+        global_beta_power: Optional[float] = None,
+        endpoint_orig_to_exp: Optional[list] = None,
+        endpoint_orig_seq_len: Optional[int] = None,
     ) -> Dict[str, torch.Tensor]:
         # Fast branch
-        fast_out = self.fast_branch(hidden_states, attention_mask=attention_mask, stats_mask=stats_mask)
+        fast_out = self.fast_branch(
+            hidden_states,
+            attention_mask=attention_mask,
+            stats_mask=stats_mask,
+            step_k=step_k,
+            time_norm_mode=time_norm_mode,
+            global_beta_power=global_beta_power,
+        )
         s_fast = fast_out["spikes"]      # [B, N, 2H]
         u_fast = fast_out["membranes"]   # [B, N, 2H]
 
@@ -170,25 +203,37 @@ class MultiTimescaleALIFCore(nn.Module):
         mod_full = self.cross_scale_alpha.to(s_fast.dtype) * self.cross_scale_gate(s_fast)
         mod_fwd, mod_bwd = mod_full.chunk(2, dim=-1)  # Each [B, N, H]
 
-        # Slow branch modulated by fast spikes
+        # Slow branch modulated by fast spikes (current_scale in D3 scales total projected + modulatory current)
         slow_out = self.slow_branch(
             hidden_states,
             modulatory_current_fwd=mod_fwd,
             modulatory_current_bwd=mod_bwd,
             attention_mask=attention_mask,
             stats_mask=stats_mask,
+            step_k=step_k,
+            time_norm_mode=time_norm_mode,
+            global_beta_power=global_beta_power,
         )
         s_slow = slow_out["spikes"]      # [B, N, 2H]
         u_slow = slow_out["membranes"]   # [B, N, 2H]
         m_slow = slow_out["margins"]     # [B, N, 2H]
 
+        # Optional direction-aware endpoint readout BEFORE fusion (forward at e-1, backward at s)
+        if endpoint_orig_to_exp is not None and endpoint_orig_seq_len is not None:
+            s_fast_r = self._gather_bidirectional_endpoints(s_fast, endpoint_orig_to_exp, int(endpoint_orig_seq_len))
+            u_fast_r = self._gather_bidirectional_endpoints(u_fast, endpoint_orig_to_exp, int(endpoint_orig_seq_len))
+            s_slow_r = self._gather_bidirectional_endpoints(s_slow, endpoint_orig_to_exp, int(endpoint_orig_seq_len))
+            u_slow_r = self._gather_bidirectional_endpoints(u_slow, endpoint_orig_to_exp, int(endpoint_orig_seq_len))
+        else:
+            s_fast_r, u_fast_r, s_slow_r, u_slow_r = s_fast, u_fast, s_slow, u_slow
+
         # Guardrail §3.3: Fuse BOTH binary spikes and sub-threshold membrane potentials.
         # In `spikes_only` falsification mode, zero out continuous membranes while keeping exact param count.
         if self.readout_mode == "spikes_only":
-            fused_in = torch.cat([s_fast, torch.zeros_like(u_fast), s_slow, torch.zeros_like(u_slow)], dim=-1)
+            fused_in = torch.cat([s_fast_r, torch.zeros_like(u_fast_r), s_slow_r, torch.zeros_like(u_slow_r)], dim=-1)
         else:
-            fused_in = torch.cat([s_fast, u_fast, s_slow, u_slow], dim=-1)  # [B, N, 8H]
-        fused = self.fusion_proj(self.fusion_norm(fused_in))            # [B, N, fused_dim]
+            fused_in = torch.cat([s_fast_r, u_fast_r, s_slow_r, u_slow_r], dim=-1)  # [B, N_out, 8H]
+        fused = self.fusion_proj(self.fusion_norm(fused_in))                        # [B, N_out, fused_dim]
 
         return {
             "fused": fused,
@@ -293,8 +338,22 @@ class MultiTimescaleALIFNERHead(nn.Module):
         labels: Optional[torch.Tensor] = None,
         loss_mask: Optional[torch.Tensor] = None,
         stats_mask: Optional[torch.Tensor] = None,
+        step_k: Optional[torch.Tensor] = None,
+        time_norm_mode: str = "none",
+        global_beta_power: Optional[float] = None,
+        endpoint_orig_to_exp: Optional[list] = None,
+        endpoint_orig_seq_len: Optional[int] = None,
     ) -> Dict[str, Any]:
-        core_out = self.core(hidden_states, attention_mask=attention_mask, stats_mask=stats_mask)
+        core_out = self.core(
+            hidden_states,
+            attention_mask=attention_mask,
+            stats_mask=stats_mask,
+            step_k=step_k,
+            time_norm_mode=time_norm_mode,
+            global_beta_power=global_beta_power,
+            endpoint_orig_to_exp=endpoint_orig_to_exp,
+            endpoint_orig_seq_len=endpoint_orig_seq_len,
+        )
         logits = self.classifier(core_out["fused"])
 
         loss = None

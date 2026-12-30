@@ -311,60 +311,92 @@ def validate_wojood_checkpoint_integrity(
     payload: Dict[str, Any],
     model: torch.nn.Module,
     *,
+    arm_name: str = "hard_carry",
     expected_backbone_dim: int = 768,
     expected_alif_dim: int = 192,
     expected_fused_dim: int = 384,
     expected_num_labels: int = 42,
     enforce_full_size: bool = True,
 ) -> Dict[str, Any]:
-    """Validate checkpoint dimensions, trainable parameter coverage, and exact tensor shapes BEFORE loading.
+    """Architecture-specific checkpoint integrity check BEFORE loading weights.
 
-    Explicitly rejects tiny dummy checkpoints (e.g. 128/16/32) or missing/incompatible trainable weights.
+    Validates backbone hidden size (768), classifier shape, architecture-specific head tensors
+    (ALIF vs GRU vs LSTM vs Linear — never applying ALIF requirements to non-ALIF models),
+    and exact trainable parameter key & shape parity. Rejects tiny (128/16/32) checkpoints.
     """
     state_dict = payload["model_state_dict"] if "model_state_dict" in payload else payload
     if not isinstance(state_dict, dict) or not state_dict:
         raise ValueError("Checkpoint payload does not contain a valid non-empty state_dict.")
 
     errors: List[str] = []
+    detected_bb_dim: Optional[int] = None
 
-    # 1. Explicit full-size architectural dimension checks
+    # 1. Architecture-specific full-size dimension checks
     if enforce_full_size:
+        # Backbone hidden dimension check across all 5 architectures
+        for bk in ("backbone.final_norm.weight", "backbone.layers.0.attn.Wo.weight", "backbone.layers.0.mlp_norm.weight"):
+            if bk in state_dict:
+                detected_bb_dim = int(state_dict[bk].shape[0])
+                if detected_bb_dim != expected_backbone_dim:
+                    errors.append(f"Backbone dim mismatch on '{bk}': got {detected_bb_dim}, expected {expected_backbone_dim}.")
+                break
+
         cls_w = state_dict.get("head.classifier.weight")
         if cls_w is None:
             errors.append("Missing 'head.classifier.weight' in checkpoint.")
-        elif tuple(cls_w.shape) != (expected_num_labels, expected_fused_dim):
-            errors.append(
-                f"Classifier weight shape mismatch: got {tuple(cls_w.shape)}, "
-                f"expected ({expected_num_labels}, {expected_fused_dim})."
-            )
-
-        fast_beta = state_dict.get("head.core.fast_branch.fwd_alif.raw_beta")
-        slow_beta = state_dict.get("head.core.slow_branch.fwd_alif.raw_beta")
-        if fast_beta is None or slow_beta is None:
-            errors.append("Missing ALIF branch 'raw_beta' tensors in checkpoint.")
+        elif arm_name == "linear_focal":
+            if tuple(cls_w.shape) != (expected_num_labels, expected_backbone_dim):
+                errors.append(
+                    f"Linear classifier shape mismatch: got {tuple(cls_w.shape)}, "
+                    f"expected ({expected_num_labels}, {expected_backbone_dim})."
+                )
         else:
-            if tuple(fast_beta.shape) != (expected_alif_dim,):
-                errors.append(f"Fast ALIF hidden dim mismatch: got {tuple(fast_beta.shape)}, expected ({expected_alif_dim},).")
-            if tuple(slow_beta.shape) != (expected_alif_dim,):
-                errors.append(f"Slow ALIF hidden dim mismatch: got {tuple(slow_beta.shape)}, expected ({expected_alif_dim},).")
+            if tuple(cls_w.shape) != (expected_num_labels, expected_fused_dim):
+                errors.append(
+                    f"Classifier weight shape mismatch for '{arm_name}': got {tuple(cls_w.shape)}, "
+                    f"expected ({expected_num_labels}, {expected_fused_dim})."
+                )
 
-        fast_in = state_dict.get("head.core.fast_branch.fwd_alif.input_proj.weight")
-        if fast_in is None:
-            errors.append("Missing 'head.core.fast_branch.fwd_alif.input_proj.weight' in checkpoint.")
-        elif tuple(fast_in.shape) != (expected_alif_dim, expected_backbone_dim):
-            errors.append(
-                f"Backbone->ALIF input_proj shape mismatch: got {tuple(fast_in.shape)}, "
-                f"expected ({expected_alif_dim}, {expected_backbone_dim})."
-            )
+        if arm_name in ("hard_carry", "soft_carry"):
+            fast_beta = state_dict.get("head.core.fast_branch.fwd_alif.raw_beta")
+            slow_beta = state_dict.get("head.core.slow_branch.fwd_alif.raw_beta")
+            if fast_beta is None or slow_beta is None:
+                errors.append("Missing ALIF branch 'raw_beta' tensors in checkpoint.")
+            else:
+                if tuple(fast_beta.shape) != (expected_alif_dim,):
+                    errors.append(f"Fast ALIF hidden dim mismatch: got {tuple(fast_beta.shape)}, expected ({expected_alif_dim},).")
+                if tuple(slow_beta.shape) != (expected_alif_dim,):
+                    errors.append(f"Slow ALIF hidden dim mismatch: got {tuple(slow_beta.shape)}, expected ({expected_alif_dim},).")
 
-        fus_w = state_dict.get("head.core.fusion_proj.0.weight")
-        if fus_w is None:
-            errors.append("Missing 'head.core.fusion_proj.0.weight' in checkpoint.")
-        elif tuple(fus_w.shape) != (expected_fused_dim, 8 * expected_alif_dim):
-            errors.append(
-                f"Fusion projection shape mismatch: got {tuple(fus_w.shape)}, "
-                f"expected ({expected_fused_dim}, {8 * expected_alif_dim})."
-            )
+            fast_in = state_dict.get("head.core.fast_branch.fwd_alif.input_proj.weight")
+            if fast_in is None:
+                errors.append("Missing 'head.core.fast_branch.fwd_alif.input_proj.weight' in checkpoint.")
+            elif tuple(fast_in.shape) != (expected_alif_dim, expected_backbone_dim):
+                errors.append(
+                    f"Backbone->ALIF input_proj shape mismatch: got {tuple(fast_in.shape)}, "
+                    f"expected ({expected_alif_dim}, {expected_backbone_dim})."
+                )
+
+            fus_w = state_dict.get("head.core.fusion_proj.0.weight")
+            if fus_w is None:
+                errors.append("Missing 'head.core.fusion_proj.0.weight' in checkpoint.")
+            elif tuple(fus_w.shape) != (expected_fused_dim, 8 * expected_alif_dim):
+                errors.append(
+                    f"Fusion projection shape mismatch: got {tuple(fus_w.shape)}, "
+                    f"expected ({expected_fused_dim}, {8 * expected_alif_dim})."
+                )
+        elif arm_name == "dual_gru_matched":
+            gru_ih = state_dict.get("head.core.fast_gru.weight_ih_l0")
+            if gru_ih is None:
+                errors.append("Missing 'head.core.fast_gru.weight_ih_l0' in Dual-GRU checkpoint.")
+            elif int(gru_ih.shape[1]) != expected_backbone_dim:
+                errors.append(f"Dual-GRU input dim mismatch: got {int(gru_ih.shape[1])}, expected {expected_backbone_dim}.")
+        elif arm_name == "dual_lstm_matched":
+            lstm_ih = state_dict.get("head.fast_lstm.weight_ih_l0")
+            if lstm_ih is None:
+                errors.append("Missing 'head.fast_lstm.weight_ih_l0' in Dual-LSTM checkpoint.")
+            elif int(lstm_ih.shape[1]) != expected_backbone_dim:
+                errors.append(f"Dual-LSTM input dim mismatch: got {int(lstm_ih.shape[1])}, expected {expected_backbone_dim}.")
 
     # 2. Exact trainable parameter key & shape parity against target model
     model_trainable = {name: tuple(p.shape) for name, p in model.named_parameters() if p.requires_grad}
@@ -386,19 +418,20 @@ def validate_wojood_checkpoint_integrity(
         errors.append(f"Found {len(shape_mismatches)} shape mismatches (e.g. {shape_mismatches[:5]}).")
 
     if errors:
-        raise ValueError("Checkpoint integrity validation FAILED:\n  - " + "\n  - ".join(errors))
+        raise ValueError(f"Checkpoint integrity validation FAILED for '{arm_name}':\n  - " + "\n  - ".join(errors))
 
     return {
         "verified": True,
+        "arm_name": arm_name,
         "enforce_full_size": bool(enforce_full_size),
         "verified_trainable_keys": len(model_trainable),
         "missing_trainable_keys": 0,
         "unexpected_keys": 0,
         "shape_mismatches": 0,
+        "backbone_hidden_dim": detected_bb_dim,
         "classifier_shape": list(state_dict["head.classifier.weight"].shape) if "head.classifier.weight" in state_dict else None,
         "fast_alif_dim": int(state_dict["head.core.fast_branch.fwd_alif.raw_beta"].shape[0]) if "head.core.fast_branch.fwd_alif.raw_beta" in state_dict else None,
-        "backbone_input_dim": int(state_dict["head.core.fast_branch.fwd_alif.input_proj.weight"].shape[1]) if "head.core.fast_branch.fwd_alif.input_proj.weight" in state_dict else None,
-        "fused_dim": int(state_dict["head.core.fusion_proj.0.weight"].shape[0]) if "head.core.fusion_proj.0.weight" in state_dict else None,
+        "fused_dim": int(state_dict["head.classifier.weight"].shape[1]) if "head.classifier.weight" in state_dict else None,
     }
 
 

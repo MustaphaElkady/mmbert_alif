@@ -215,6 +215,111 @@ def _alif_chunk_fast_sigmoid_jit(
     return spikes, membranes, margins, u, b, s_prev
 
 
+@torch.jit.script
+def _alif_chunk_time_norm_jit(
+    currents: torch.Tensor,
+    mask: torch.Tensor,
+    beta_step: torch.Tensor,
+    current_scale: torch.Tensor,
+    rho: torch.Tensor,
+    theta_0: torch.Tensor,
+    gamma_eff: torch.Tensor,
+    reset_eta: torch.Tensor,
+    u_init: torch.Tensor,
+    b_init: torch.Tensor,
+    s_init: torch.Tensor,
+    alpha: float,
+    hard_spikes: bool,
+    reset_state_per_step: bool,
+    use_base_reset: bool,
+    use_atan: bool,
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """TorchScript-compiled ALIF chunk with per-step time-normalized decay `beta_step [T, B, H]`
+    and current scaling `current_scale [T, B, H]` for Phase E controlled fragmentation (D2/D3/D5).
+
+    Update equation:
+      U_t = (beta_step_t * U_{t-1} + current_scale_t * I_t - (reset_eta * reset_ref) * s_{t-1}) * m_t
+    """
+    seq_len = currents.size(0)
+    batch_size = currents.size(1)
+    hidden = currents.size(2)
+
+    spikes = torch.empty((seq_len, batch_size, hidden), dtype=currents.dtype, device=currents.device)
+    membranes = torch.empty((seq_len, batch_size, hidden), dtype=currents.dtype, device=currents.device)
+    margins = torch.empty((seq_len, batch_size, hidden), dtype=currents.dtype, device=currents.device)
+
+    u = u_init
+    b = b_init
+    s_prev = s_init
+    pi_half_alpha = 1.5707963267948966 * alpha
+
+    for t in range(seq_len):
+        m_t = mask[t]
+        if reset_state_per_step:
+            u = torch.zeros_like(u)
+            b = torch.zeros_like(b)
+            s_prev = torch.zeros_like(s_prev)
+        theta_prev = theta_0 + gamma_eff * b
+        reset_ref = theta_0 if use_base_reset else theta_prev
+        u = (beta_step[t] * u + current_scale[t] * currents[t] - (reset_eta * reset_ref) * s_prev) * m_t
+        b = (rho * b + s_prev) * m_t
+        theta_t = theta_0 + gamma_eff * b
+        margin = (u - theta_t) * m_t
+
+        if use_atan:
+            soft_s = 0.5 + (1.0 / 3.141592653589793) * torch.atan(pi_half_alpha * margin)
+        else:
+            soft_s = 0.5 * (1.0 + margin / (1.0 + alpha * torch.abs(margin)))
+        if hard_spikes:
+            hard_s = (margin >= 0.0).to(currents.dtype)
+            s = (hard_s.detach() + (soft_s - soft_s.detach())) * m_t
+        else:
+            s = soft_s * m_t
+
+        spikes[t] = s
+        membranes[t] = u
+        margins[t] = margin
+        s_prev = s
+
+    return spikes, membranes, margins, u, b, s_prev
+
+
+def compute_time_normalized_factors(
+    raw_beta: torch.Tensor,
+    step_k: torch.Tensor,
+    time_norm_mode: str = "decay_and_current",
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Numerically stable per-step decay `beta_step = beta^(1/k)` and current scale `(1 - beta^(1/k)) / (1 - beta)`.
+
+    Uses `log_beta = logsigmoid(raw_beta) <= 0` and `expm1(log_beta / k) / expm1(log_beta)`,
+    with smooth analytic limit `1 / k` as `beta -> 1-` (`|log_beta| < 1e-6`), guaranteeing:
+    - Exact identity at `k = 1` (`beta_step = beta`, `current_scale = 1`).
+    - Exact passive retention invariance: `(beta^(1/k))^k = beta`.
+    - Exact constant-input equivalence without spikes: `sum_{j=0}^{k-1} beta_step^j * current_scale = 1`.
+    - Zero NaN/Inf even when `beta = 1 - 1e-12`.
+    """
+    # raw_beta: [H], step_k: [T, B, 1] -> outputs [T, B, H] in FP32
+    log_beta = torch.nn.functional.logsigmoid(raw_beta.float()).view(1, 1, -1)  # <= 0
+    k = step_k.float().clamp_min(1.0)  # [T, B, 1]
+    if time_norm_mode == "none":
+        beta_val = torch.sigmoid(raw_beta.float()).view(1, 1, -1).expand(k.size(0), k.size(1), -1)
+        return beta_val, torch.ones_like(beta_val)
+
+    x_step = log_beta / k
+    beta_step = torch.exp(x_step)
+    if time_norm_mode == "decay_only":
+        return beta_step, torch.ones_like(beta_step)
+    if time_norm_mode == "decay_and_current":
+        small = log_beta.abs() < 1e-6
+        safe_denom = torch.where(small, torch.full_like(log_beta, -1.0), torch.expm1(log_beta))
+        ratio = torch.expm1(x_step) / safe_denom
+        c_scale = torch.where(small, 1.0 / k, ratio)
+        # Preserve exact 1.0 wherever k == 1.0
+        c_scale = torch.where(k == 1.0, torch.ones_like(c_scale), c_scale)
+        return beta_step, c_scale
+    raise ValueError(f"Unsupported time_norm_mode '{time_norm_mode}'. Use 'none', 'decay_only', or 'decay_and_current'.")
+
+
 def _reverse_valid_prefix(x: torch.Tensor, lengths: torch.Tensor) -> torch.Tensor:
     """Reverse valid prefix `[0 .. L_i - 1]` per sample while keeping trailing padding at `[L_i .. L - 1]`.
 
@@ -357,8 +462,17 @@ class UnidirectionalALIFLayer(nn.Module):
         x: torch.Tensor,
         modulatory_current: Optional[torch.Tensor] = None,
         attention_mask: Optional[torch.Tensor] = None,
+        step_k: Optional[torch.Tensor] = None,
+        time_norm_mode: str = "none",
+        global_beta_power: Optional[float] = None,
     ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """Run ALIF recurrence over `[B, L, D_in]`.
+
+        Optional inference-only time-step normalization (Phase E D2/D3/D5):
+        - `step_k`: `[B, L]` per-token repetition/fragmentation factor `k_t >= 1`.
+        - `time_norm_mode`: `'none'`, `'decay_only'` (D2), or `'decay_and_current'` (D3).
+        - `global_beta_power`: optional scalar `p` replacing `beta` with `beta^(1/p)` globally (D5).
+        When `step_k is None` and `global_beta_power is None`, executes the exact original path.
 
         Returns:
             spikes: `[B, L, H]` (cast back to `x.dtype`)
@@ -385,7 +499,35 @@ class UnidirectionalALIFLayer(nn.Module):
             hard_spikes = self.spike_mode in ("hard", "hard_reset", "state_reset")
             reset_state_per_step = self.spike_mode in ("hard_reset", "soft_reset", "state_reset")
 
-            if self.parallel_chunks and self.chunk_size > 0 and seq_len > self.chunk_size:
+            use_time_norm = (
+                (step_k is not None and time_norm_mode != "none")
+                or (global_beta_power is not None and abs(float(global_beta_power) - 1.0) > 1e-8)
+            )
+            if use_time_norm:
+                currents_t = currents.transpose(0, 1).contiguous()
+                mask_t = mask_f.transpose(0, 1).contiguous()
+                _, rho, theta_0, gamma_eff = self.get_effective_params()
+                reset_eta = self.get_effective_reset_eta(x.device)
+                if global_beta_power is not None and abs(float(global_beta_power) - 1.0) > 1e-8:
+                    k_t = torch.full((seq_len, bsz, 1), float(global_beta_power), dtype=torch.float32, device=x.device)
+                    eff_mode = "decay_only" if time_norm_mode == "none" else time_norm_mode
+                else:
+                    k_t = step_k.float().transpose(0, 1).unsqueeze(-1).contiguous()  # [L, B, 1]
+                    eff_mode = time_norm_mode
+                beta_step, c_scale = compute_time_normalized_factors(self.raw_beta, k_t, time_norm_mode=eff_mode)
+                u_init = torch.zeros((bsz, self.hidden_size), dtype=torch.float32, device=x.device)
+                b_init = torch.zeros_like(u_init)
+                s_init = torch.zeros_like(u_init)
+                s_c, u_c, m_c, _, _, _ = _alif_chunk_time_norm_jit(
+                    currents_t, mask_t, beta_step, c_scale, rho, theta_0, gamma_eff, reset_eta,
+                    u_init, b_init, s_init, self.surrogate_alpha,
+                    hard_spikes, reset_state_per_step, self.use_base_reset,
+                    self.surrogate_type == "atan",
+                )
+                spikes = s_c.transpose(0, 1).contiguous()
+                membranes = u_c.transpose(0, 1).contiguous()
+                margins = m_c.transpose(0, 1).contiguous()
+            elif self.parallel_chunks and self.chunk_size > 0 and seq_len > self.chunk_size:
                 c_size = self.chunk_size
                 w_ov = min(self.chunk_overlap, c_size)
                 pad_right = (c_size - (seq_len % c_size)) % c_size
@@ -591,38 +733,58 @@ class BidirectionalALIFLayer(nn.Module):
         modulatory_current_bwd: Optional[torch.Tensor] = None,
         attention_mask: Optional[torch.Tensor] = None,
         stats_mask: Optional[torch.Tensor] = None,
+        step_k: Optional[torch.Tensor] = None,
+        time_norm_mode: str = "none",
+        global_beta_power: Optional[float] = None,
     ) -> Dict[str, torch.Tensor]:
         """Run bidirectional ALIF over `[B, L, D_in]` and return spikes, membranes, margins, and stats."""
         s_fwd, u_fwd, m_fwd = self.fwd_alif(
-            x, modulatory_current=modulatory_current_fwd, attention_mask=attention_mask
+            x,
+            modulatory_current=modulatory_current_fwd,
+            attention_mask=attention_mask,
+            step_k=step_k,
+            time_norm_mode=time_norm_mode,
+            global_beta_power=global_beta_power,
         )
 
         # Reverse ONLY the valid prefix per sample (keeping trailing padding at tail)
-        # so backward chunk boundaries are 100% invariant to trailing padding length.
+        # so backward chunk boundaries and per-step `step_k` are 100% aligned & padding-invariant.
         if attention_mask is not None:
             valid_lengths = attention_mask.long().sum(dim=1)
             x_rev = _reverse_valid_prefix(x, valid_lengths)
             mask_rev = _reverse_valid_prefix(attention_mask, valid_lengths)
+            step_k_rev = _reverse_valid_prefix(step_k, valid_lengths) if step_k is not None else None
             mod_bwd_rev = (
                 _reverse_valid_prefix(modulatory_current_bwd, valid_lengths)
                 if modulatory_current_bwd is not None
                 else None
             )
             s_bwd_rev, u_bwd_rev, m_bwd_rev = self.bwd_alif(
-                x_rev, modulatory_current=mod_bwd_rev, attention_mask=mask_rev
+                x_rev,
+                modulatory_current=mod_bwd_rev,
+                attention_mask=mask_rev,
+                step_k=step_k_rev,
+                time_norm_mode=time_norm_mode,
+                global_beta_power=global_beta_power,
             )
             s_bwd = _reverse_valid_prefix(s_bwd_rev, valid_lengths)
             u_bwd = _reverse_valid_prefix(u_bwd_rev, valid_lengths)
             m_bwd = _reverse_valid_prefix(m_bwd_rev, valid_lengths)
         else:
             x_rev = torch.flip(x, dims=[1])
+            step_k_rev = torch.flip(step_k, dims=[1]) if step_k is not None else None
             mod_bwd_rev = (
                 torch.flip(modulatory_current_bwd, dims=[1])
                 if modulatory_current_bwd is not None
                 else None
             )
             s_bwd_rev, u_bwd_rev, m_bwd_rev = self.bwd_alif(
-                x_rev, modulatory_current=mod_bwd_rev, attention_mask=None
+                x_rev,
+                modulatory_current=mod_bwd_rev,
+                attention_mask=None,
+                step_k=step_k_rev,
+                time_norm_mode=time_norm_mode,
+                global_beta_power=global_beta_power,
             )
             s_bwd = torch.flip(s_bwd_rev, dims=[1])
             u_bwd = torch.flip(u_bwd_rev, dims=[1])
