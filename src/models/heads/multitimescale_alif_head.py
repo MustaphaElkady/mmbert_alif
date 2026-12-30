@@ -75,6 +75,9 @@ class MultiTimescaleALIFCore(nn.Module):
         spike_mode: str = "hard",
         readout_mode: str = "both",
         use_jit: bool = True,
+        reset_mode: str = "subtractive_adapted",
+        reset_eta: float = 1.0,
+        reset_learnable: bool = False,
     ) -> None:
         super().__init__()
         if readout_mode not in ("both", "spikes_only"):
@@ -85,6 +88,9 @@ class MultiTimescaleALIFCore(nn.Module):
         self.static_threshold = static_threshold
         self.spike_mode = str(spike_mode)
         self.readout_mode = str(readout_mode)
+        self.reset_mode = str(reset_mode)
+        self.reset_eta = float(reset_eta)
+        self.reset_learnable = bool(reset_learnable)
 
         # 1. Fast Bidirectional ALIF branch (short inner entities / clitic boundaries)
         self.fast_branch = BidirectionalALIFLayer(
@@ -101,6 +107,9 @@ class MultiTimescaleALIFCore(nn.Module):
             chunk_threshold=chunk_threshold,
             spike_mode=spike_mode,
             use_jit=use_jit,
+            reset_mode=reset_mode,
+            reset_eta=reset_eta,
+            reset_learnable=reset_learnable,
         )
 
         # 2. Cross-Scale Modulation Gate: fast spikes -> modulatory current for slow branch
@@ -126,6 +135,9 @@ class MultiTimescaleALIFCore(nn.Module):
             chunk_threshold=chunk_threshold,
             spike_mode=spike_mode,
             use_jit=use_jit,
+            reset_mode=reset_mode,
+            reset_eta=reset_eta,
+            reset_learnable=reset_learnable,
         )
 
         # 4. Sub-Threshold Readout Fusion: [s_fast, U_fast, s_slow, U_slow] -> fused_dim
@@ -147,9 +159,10 @@ class MultiTimescaleALIFCore(nn.Module):
         self,
         hidden_states: torch.Tensor,
         attention_mask: Optional[torch.Tensor] = None,
+        stats_mask: Optional[torch.Tensor] = None,
     ) -> Dict[str, torch.Tensor]:
         # Fast branch
-        fast_out = self.fast_branch(hidden_states, attention_mask=attention_mask)
+        fast_out = self.fast_branch(hidden_states, attention_mask=attention_mask, stats_mask=stats_mask)
         s_fast = fast_out["spikes"]      # [B, N, 2H]
         u_fast = fast_out["membranes"]   # [B, N, 2H]
 
@@ -163,6 +176,7 @@ class MultiTimescaleALIFCore(nn.Module):
             modulatory_current_fwd=mod_fwd,
             modulatory_current_bwd=mod_bwd,
             attention_mask=attention_mask,
+            stats_mask=stats_mask,
         )
         s_slow = slow_out["spikes"]      # [B, N, 2H]
         u_slow = slow_out["membranes"]   # [B, N, 2H]
@@ -187,6 +201,9 @@ class MultiTimescaleALIFCore(nn.Module):
             "slow_firing_rate": slow_out["firing_rate"],
             "fast_dead_neuron_pct": fast_out["dead_neuron_pct"],
             "slow_dead_neuron_pct": slow_out["dead_neuron_pct"],
+            "fast_diagnostics": fast_out["diagnostics"],
+            "slow_diagnostics": slow_out["diagnostics"],
+            "m_fast": fast_out["margins"],
         }
 
 
@@ -234,6 +251,9 @@ class MultiTimescaleALIFNERHead(nn.Module):
         spike_mode: str = "hard",
         readout_mode: str = "both",
         use_jit: bool = True,
+        reset_mode: str = "subtractive_adapted",
+        reset_eta: float = 1.0,
+        reset_learnable: bool = False,
     ) -> None:
         super().__init__()
         self.ner_mode = ner_mode
@@ -252,6 +272,9 @@ class MultiTimescaleALIFNERHead(nn.Module):
             spike_mode=spike_mode,
             readout_mode=readout_mode,
             use_jit=use_jit,
+            reset_mode=reset_mode,
+            reset_eta=reset_eta,
+            reset_learnable=reset_learnable,
         )
         self.classifier = nn.Linear(fused_dim, num_labels)
         self.register_buffer(
@@ -269,8 +292,9 @@ class MultiTimescaleALIFNERHead(nn.Module):
         attention_mask: Optional[torch.Tensor] = None,
         labels: Optional[torch.Tensor] = None,
         loss_mask: Optional[torch.Tensor] = None,
+        stats_mask: Optional[torch.Tensor] = None,
     ) -> Dict[str, Any]:
-        core_out = self.core(hidden_states, attention_mask=attention_mask)
+        core_out = self.core(hidden_states, attention_mask=attention_mask, stats_mask=stats_mask)
         logits = self.classifier(core_out["fused"])
 
         loss = None
@@ -298,6 +322,8 @@ class MultiTimescaleALIFNERHead(nn.Module):
             "slow_firing_rate": core_out["slow_firing_rate"],
             "fast_dead_neuron_pct": core_out["fast_dead_neuron_pct"],
             "slow_dead_neuron_pct": core_out["slow_dead_neuron_pct"],
+            "fast_diagnostics": core_out["fast_diagnostics"],
+            "slow_diagnostics": core_out["slow_diagnostics"],
         }
 
 
@@ -430,4 +456,6 @@ class MultiTimescaleALIFQAHead(nn.Module):
             "slow_firing_rate": core_out["slow_firing_rate"],
             "fast_dead_neuron_pct": core_out["fast_dead_neuron_pct"],
             "slow_dead_neuron_pct": core_out["slow_dead_neuron_pct"],
+            "fast_diagnostics": core_out["fast_diagnostics"],
+            "slow_diagnostics": core_out["slow_diagnostics"],
         }

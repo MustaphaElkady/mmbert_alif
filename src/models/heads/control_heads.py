@@ -932,6 +932,9 @@ def build_pilot_ner_head(
     pos_weight: float = 2.0,
     focal_gamma: float = 1.0,
     use_jit: bool = True,
+    reset_mode: str = "subtractive_adapted",
+    reset_eta: float = 1.0,
+    reset_learnable: bool = False,
 ) -> Tuple[nn.Module, Dict[str, Any]]:
     """Unified factory for ALL 12 Frozen-Encoder Wojood Falsification Pilot arms."""
     ref_alif = MultiTimescaleALIFNERHead(
@@ -979,6 +982,9 @@ def build_pilot_ner_head(
             use_jit=use_jit,
             spike_mode=str(cfg["spike_mode"]),
             readout_mode=str(cfg["readout_mode"]),
+            reset_mode=str(reset_mode),
+            reset_eta=float(reset_eta),
+            reset_learnable=bool(reset_learnable),
         )
         pinfo = count_effective_active_params(
             head,
@@ -993,6 +999,9 @@ def build_pilot_ner_head(
                 if arm_name == "hard_carry"
                 else "parameter_matched_ablation"
             ),
+            "reset_mode": str(reset_mode),
+            "reset_eta": float(reset_eta),
+            "reset_learnable": bool(reset_learnable),
             **cfg,
             **pinfo,
         }

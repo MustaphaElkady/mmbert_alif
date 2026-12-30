@@ -95,12 +95,14 @@ def _alif_chunk_atan_jit(
     rho: torch.Tensor,
     theta_0: torch.Tensor,
     gamma_eff: torch.Tensor,
+    reset_eta: torch.Tensor,
     u_init: torch.Tensor,
     b_init: torch.Tensor,
     s_init: torch.Tensor,
     alpha: float,
     hard_spikes: bool,
     reset_state_per_step: bool,
+    use_base_reset: bool,
 ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """TorchScript-compiled ALIF recurrence chunk with ATan STE (hard) or Continuous-Soft activation.
 
@@ -109,6 +111,9 @@ def _alif_chunk_atan_jit(
       discrete Heaviside binarization while preserving identical leaky membrane & adaptation dynamics.
     - `reset_state_per_step=True`: Explicitly zeroes `(u, b, s_prev)` before every token step
       (`hard_reset` / `soft_reset` state-reset falsification controls).
+    - `use_base_reset=False` (E0 / E3a / E3c-adapted): subtracts `reset_eta * theta_prev * s_prev`.
+      When `reset_eta == 1.0`, reduces bit-for-bit to original `theta_prev * s_prev`.
+    - `use_base_reset=True` (E3b / E3c-base): subtracts `reset_eta * theta_0 * s_prev`.
     - `mask`: `[T, B, 1]` valid-token mask freezes states to 0 on padding tokens.
     """
     seq_len = currents.size(0)
@@ -131,7 +136,8 @@ def _alif_chunk_atan_jit(
             b = torch.zeros_like(b)
             s_prev = torch.zeros_like(s_prev)
         theta_prev = theta_0 + gamma_eff * b
-        u = (beta * u + currents[t] - theta_prev * s_prev) * m_t
+        reset_ref = theta_0 if use_base_reset else theta_prev
+        u = (beta * u + currents[t] - (reset_eta * reset_ref) * s_prev) * m_t
         b = (rho * b + s_prev) * m_t
         theta_t = theta_0 + gamma_eff * b
         margin = (u - theta_t) * m_t
@@ -159,12 +165,14 @@ def _alif_chunk_fast_sigmoid_jit(
     rho: torch.Tensor,
     theta_0: torch.Tensor,
     gamma_eff: torch.Tensor,
+    reset_eta: torch.Tensor,
     u_init: torch.Tensor,
     b_init: torch.Tensor,
     s_init: torch.Tensor,
     alpha: float,
     hard_spikes: bool,
     reset_state_per_step: bool,
+    use_base_reset: bool,
 ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """TorchScript-compiled ALIF recurrence chunk with FastSigmoid STE (hard) or Continuous-Soft."""
     seq_len = currents.size(0)
@@ -186,7 +194,8 @@ def _alif_chunk_fast_sigmoid_jit(
             b = torch.zeros_like(b)
             s_prev = torch.zeros_like(s_prev)
         theta_prev = theta_0 + gamma_eff * b
-        u = (beta * u + currents[t] - theta_prev * s_prev) * m_t
+        reset_ref = theta_0 if use_base_reset else theta_prev
+        u = (beta * u + currents[t] - (reset_eta * reset_ref) * s_prev) * m_t
         b = (rho * b + s_prev) * m_t
         theta_t = theta_0 + gamma_eff * b
         margin = (u - theta_t) * m_t
@@ -253,6 +262,9 @@ class UnidirectionalALIFLayer(nn.Module):
         chunk_overlap: int = 16,
         spike_mode: str = "hard",
         use_jit: bool = True,
+        reset_mode: str = "subtractive_adapted",
+        reset_eta: float = 1.0,
+        reset_learnable: bool = False,
     ) -> None:
         super().__init__()
         if surrogate_type not in ("atan", "fast_sigmoid"):
@@ -262,6 +274,13 @@ class UnidirectionalALIFLayer(nn.Module):
                 f"Unsupported spike_mode '{spike_mode}'. "
                 "Use 'hard', 'continuous_soft', 'hard_reset', 'soft_reset', or 'state_reset'."
             )
+        if reset_mode not in ("subtractive_adapted", "damped_adapted", "damped_base"):
+            raise ValueError(
+                f"Unsupported reset_mode '{reset_mode}'. "
+                "Use 'subtractive_adapted', 'damped_adapted', or 'damped_base'."
+            )
+        if not (0.0 < float(reset_eta) <= 1.0):
+            raise ValueError(f"reset_eta must be in (0, 1], got {reset_eta}.")
 
         self.input_size = input_size
         self.hidden_size = hidden_size
@@ -274,6 +293,10 @@ class UnidirectionalALIFLayer(nn.Module):
         self.chunk_overlap = max(0, int(chunk_overlap))
         self.spike_mode = str(spike_mode)
         self.use_jit = bool(use_jit)
+        self.reset_mode = str(reset_mode)
+        self.reset_eta_init = float(reset_eta)
+        self.reset_learnable = bool(reset_learnable)
+        self.use_base_reset = self.reset_mode == "damped_base"
 
         # Guardrail §3.2: LayerNorm before synaptic current projection
         self.input_norm = nn.LayerNorm(input_size)
@@ -301,9 +324,22 @@ class UnidirectionalALIFLayer(nn.Module):
         # Runtime warmup multiplier (ramped from e.g. 0.1 -> 1.0 during epoch 1)
         self.register_buffer("gamma_scale", torch.tensor(1.0, dtype=torch.float32), persistent=False)
 
+        # Phase 1 Controlled Damped Reset (E0/E3a/E3b fixed: +0 params; E3c learnable: +H params)
+        if self.reset_learnable:
+            eta_init_vals = torch.full((hidden_size,), float(self.reset_eta_init))
+            self.raw_reset_eta = nn.Parameter(_logit(eta_init_vals))
+        else:
+            self.raw_reset_eta = None
+
     def set_gamma_scale(self, scale: float) -> None:
         """Set epoch-1 gamma warmup multiplier in [0, 1]."""
         self.gamma_scale.fill_(float(scale))
+
+    def get_effective_reset_eta(self, device: torch.device) -> torch.Tensor:
+        """Return effective reset damping vector `[1, H]` in FP32."""
+        if self.raw_reset_eta is not None:
+            return torch.sigmoid(self.raw_reset_eta.float()).view(1, -1)
+        return torch.full((1, self.hidden_size), self.reset_eta_init, dtype=torch.float32, device=device)
 
     def get_effective_params(self) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         beta = torch.sigmoid(self.raw_beta.float()).view(1, -1)
@@ -369,19 +405,20 @@ class UnidirectionalALIFLayer(nn.Module):
                     .view(w_ov + c_size, bsz * n_chunks, 1)
                 )
                 beta, rho, theta_0, gamma_eff = self.get_effective_params()
+                reset_eta = self.get_effective_reset_eta(x.device)
                 u_init = torch.zeros((bsz * n_chunks, self.hidden_size), dtype=torch.float32, device=x.device)
                 b_init = torch.zeros_like(u_init)
                 s_init = torch.zeros_like(u_init)
 
                 if self.surrogate_type == "atan":
                     s_p, u_p, m_p, _, _, _ = _alif_chunk_atan_jit(
-                        c_par, m_par, beta, rho, theta_0, gamma_eff, u_init, b_init, s_init,
-                        self.surrogate_alpha, hard_spikes, reset_state_per_step,
+                        c_par, m_par, beta, rho, theta_0, gamma_eff, reset_eta, u_init, b_init, s_init,
+                        self.surrogate_alpha, hard_spikes, reset_state_per_step, self.use_base_reset,
                     )
                 else:
                     s_p, u_p, m_p, _, _, _ = _alif_chunk_fast_sigmoid_jit(
-                        c_par, m_par, beta, rho, theta_0, gamma_eff, u_init, b_init, s_init,
-                        self.surrogate_alpha, hard_spikes, reset_state_per_step,
+                        c_par, m_par, beta, rho, theta_0, gamma_eff, reset_eta, u_init, b_init, s_init,
+                        self.surrogate_alpha, hard_spikes, reset_state_per_step, self.use_base_reset,
                     )
 
                 # Discard the W warm-up prefix steps and stitch chunks back to [B, seq_len, H]
@@ -411,6 +448,7 @@ class UnidirectionalALIFLayer(nn.Module):
                 currents_t = currents.transpose(0, 1).contiguous()
                 mask_t = mask_f.transpose(0, 1).contiguous()  # [L, B, 1]
                 beta, rho, theta_0, gamma_eff = self.get_effective_params()
+                reset_eta = self.get_effective_reset_eta(x.device)
 
                 u_state = torch.zeros((bsz, self.hidden_size), dtype=torch.float32, device=x.device)
                 b_state = torch.zeros((bsz, self.hidden_size), dtype=torch.float32, device=x.device)
@@ -431,15 +469,15 @@ class UnidirectionalALIFLayer(nn.Module):
                     if self.use_jit:
                         if self.surrogate_type == "atan":
                             s_c, u_c, m_c, u_state, b_state, s_state = _alif_chunk_atan_jit(
-                                c_chunk, m_chunk, beta, rho, theta_0, gamma_eff,
+                                c_chunk, m_chunk, beta, rho, theta_0, gamma_eff, reset_eta,
                                 u_state, b_state, s_state, self.surrogate_alpha,
-                                hard_spikes, reset_state_per_step,
+                                hard_spikes, reset_state_per_step, self.use_base_reset,
                             )
                         else:
                             s_c, u_c, m_c, u_state, b_state, s_state = _alif_chunk_fast_sigmoid_jit(
-                                c_chunk, m_chunk, beta, rho, theta_0, gamma_eff,
+                                c_chunk, m_chunk, beta, rho, theta_0, gamma_eff, reset_eta,
                                 u_state, b_state, s_state, self.surrogate_alpha,
-                                hard_spikes, reset_state_per_step,
+                                hard_spikes, reset_state_per_step, self.use_base_reset,
                             )
                     else:
                         s_list, u_list, m_list = [], [], []
@@ -450,7 +488,8 @@ class UnidirectionalALIFLayer(nn.Module):
                                 b_state = torch.zeros_like(b_state)
                                 s_state = torch.zeros_like(s_state)
                             theta_prev = theta_0 + gamma_eff * b_state
-                            u_state = (beta * u_state + c_chunk[t] - theta_prev * s_state) * mt
+                            reset_ref = theta_0 if self.use_base_reset else theta_prev
+                            u_state = (beta * u_state + c_chunk[t] - (reset_eta * reset_ref) * s_state) * mt
                             b_state = (rho * b_state + s_state) * mt
                             theta_t = theta_0 + gamma_eff * b_state
                             margin = (u_state - theta_t) * mt
@@ -510,6 +549,9 @@ class BidirectionalALIFLayer(nn.Module):
         chunk_overlap: int = 16,
         spike_mode: str = "hard",
         use_jit: bool = True,
+        reset_mode: str = "subtractive_adapted",
+        reset_eta: float = 1.0,
+        reset_learnable: bool = False,
     ) -> None:
         super().__init__()
         self.hidden_size = hidden_size
@@ -531,6 +573,9 @@ class BidirectionalALIFLayer(nn.Module):
             chunk_overlap=chunk_overlap,
             spike_mode=spike_mode,
             use_jit=use_jit,
+            reset_mode=reset_mode,
+            reset_eta=reset_eta,
+            reset_learnable=reset_learnable,
         )
         self.fwd_alif = UnidirectionalALIFLayer(**kwargs)
         self.bwd_alif = UnidirectionalALIFLayer(**kwargs)
@@ -545,6 +590,7 @@ class BidirectionalALIFLayer(nn.Module):
         modulatory_current_fwd: Optional[torch.Tensor] = None,
         modulatory_current_bwd: Optional[torch.Tensor] = None,
         attention_mask: Optional[torch.Tensor] = None,
+        stats_mask: Optional[torch.Tensor] = None,
     ) -> Dict[str, torch.Tensor]:
         """Run bidirectional ALIF over `[B, L, D_in]` and return spikes, membranes, margins, and stats."""
         s_fwd, u_fwd, m_fwd = self.fwd_alif(
@@ -586,18 +632,81 @@ class BidirectionalALIFLayer(nn.Module):
         membranes = torch.cat([u_fwd, u_bwd], dim=-1)   # [B, L, 2*H]
         margins = torch.cat([m_fwd, m_bwd], dim=-1)     # [B, L, 2*H]
 
-        # Compute firing rate & dead-neuron diagnostics (no grad)
+        # Compute firing rate, dead-neuron, membrane, post-spike undershoot & threshold diagnostics (no grad)
+        # When `stats_mask` is provided (e.g. non-padding, non-special content tokens where word_id >= 0),
+        # statistics exclude both padding AND special tokens ([CLS]/[SEP]) without altering forward activations.
         with torch.no_grad():
             s_fp32 = spikes.float()
-            if attention_mask is not None:
-                valid = attention_mask.float().unsqueeze(-1)  # [B, L, 1]
+            u_fp32 = membranes.float()
+            m_fp32 = margins.float()
+            theta_fp32 = u_fp32 - m_fp32  # Exact adaptive threshold theta_t on valid tokens
+
+            eff_mask = stats_mask if stats_mask is not None else attention_mask
+            if eff_mask is not None:
+                valid_bool = eff_mask.bool()  # [B, L]
+                valid = valid_bool.float().unsqueeze(-1)  # [B, L, 1]
                 denom = (valid.sum() * spikes.size(-1)).clamp_min(1.0)
                 firing_rate = (s_fp32 * valid).sum() / denom
                 per_neuron_spikes = (s_fp32 * valid).sum(dim=(0, 1))
+                u_valid = u_fp32[valid_bool]
+                theta_valid = theta_fp32[valid_bool]
             else:
+                valid_bool = torch.ones((spikes.size(0), spikes.size(1)), dtype=torch.bool, device=spikes.device)
                 firing_rate = s_fp32.mean()
                 per_neuron_spikes = s_fp32.sum(dim=(0, 1))
+                u_valid = u_fp32.reshape(-1, spikes.size(-1))
+                theta_valid = theta_fp32.reshape(-1, spikes.size(-1))
             dead_neuron_pct = (per_neuron_spikes <= 0.0).float().mean() * 100.0
+
+            # Post-spike / post-supra-threshold membrane undershoot & continuous activity-weighted post-reset U_t:
+            # - For Hard ALIF (s in {0, 1}): (s_{t-1} > 0.5) is exact discrete post-spike, and
+            #   activity_weighted_post_u_mean == post_spike_u_mean identically.
+            # - For Soft ALIF (s in (0, 1)): (s_{t-1} > 0.5) is exact post-supra-threshold (U_{t-1} > theta_{t-1}),
+            #   while activity_weighted_post_u_mean = sum(s_{t-1} * U_t) / sum(s_{t-1}) captures graded continuous reset.
+            if spikes.size(1) > 1:
+                pair_valid = valid_bool[:, 1:] & valid_bool[:, :-1]  # [B, L-1]
+                pv_exp = pair_valid.unsqueeze(-1)
+                pv_f = pv_exp.float()
+                s_prev_fwd = s_fwd[:, :-1].float()
+                s_prev_bwd = s_bwd[:, 1:].float()
+                u_next_fwd = u_fwd[:, 1:].float()
+                u_next_bwd = u_bwd[:, :-1].float()
+
+                fwd_post_mask = (s_prev_fwd > 0.5) & pv_exp
+                bwd_post_mask = (s_prev_bwd > 0.5) & pv_exp
+                u_post = torch.cat([u_next_fwd[fwd_post_mask], u_next_bwd[bwd_post_mask]], dim=0)
+
+                w_num = (s_prev_fwd * u_next_fwd * pv_f).sum() + (s_prev_bwd * u_next_bwd * pv_f).sum()
+                w_den = (s_prev_fwd * pv_f).sum() + (s_prev_bwd * pv_f).sum()
+                act_weighted_u = float((w_num / w_den).item()) if float(w_den.item()) > 1e-8 else None
+            else:
+                u_post = torch.empty(0, dtype=torch.float32, device=spikes.device)
+                act_weighted_u = None
+
+            eta_all = torch.cat(
+                [
+                    self.fwd_alif.get_effective_reset_eta(spikes.device),
+                    self.bwd_alif.get_effective_reset_eta(spikes.device),
+                ],
+                dim=-1,
+            )
+
+            diagnostics = {
+                "membrane_mean": float(u_valid.mean().item()) if u_valid.numel() > 0 else 0.0,
+                "membrane_std": float(u_valid.std().item()) if u_valid.numel() > 1 else 0.0,
+                "membrane_min": float(u_valid.min().item()) if u_valid.numel() > 0 else 0.0,
+                "membrane_max": float(u_valid.max().item()) if u_valid.numel() > 0 else 0.0,
+                "threshold_mean": float(theta_valid.mean().item()) if theta_valid.numel() > 0 else 0.0,
+                "threshold_std": float(theta_valid.std().item()) if theta_valid.numel() > 1 else 0.0,
+                "threshold_max": float(theta_valid.max().item()) if theta_valid.numel() > 0 else 0.0,
+                "post_spike_count": int(u_post.numel()),
+                "post_spike_u_mean": float(u_post.mean().item()) if u_post.numel() > 0 else None,
+                "post_spike_u_neg_frac": float((u_post < 0.0).float().mean().item()) if u_post.numel() > 0 else None,
+                "activity_weighted_post_u_mean": act_weighted_u,
+                "reset_eta_mean": float(eta_all.mean().item()),
+                "reset_eta_min": float(eta_all.min().item()),
+                "reset_eta_max": float(eta_all.max().item()),
+            }
 
         return {
             "spikes": spikes,
@@ -605,4 +714,5 @@ class BidirectionalALIFLayer(nn.Module):
             "margins": margins,
             "firing_rate": firing_rate,
             "dead_neuron_pct": dead_neuron_pct,
+            "diagnostics": diagnostics,
         }

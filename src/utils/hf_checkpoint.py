@@ -240,6 +240,35 @@ def load_dense_teacher_weights(
     }
 
 
+def verify_hf_file_exists(
+    repo_id: Optional[str],
+    path_in_repo: str,
+    *,
+    token: Optional[str] = None,
+    api_override: Optional[Any] = None,
+) -> bool:
+    """Verify that an uploaded file actually exists on Hugging Face Hub before deleting local copies."""
+    if not repo_id:
+        return False
+    hf_token = token or os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN")
+    if not hf_token and api_override is None:
+        return False
+    try:
+        if api_override is not None:
+            api = api_override
+        else:
+            from huggingface_hub import HfApi
+
+            api = HfApi(token=hf_token)
+        if hasattr(api, "file_exists"):
+            return bool(api.file_exists(repo_id=repo_id, filename=path_in_repo, repo_type="model"))
+        files = set(api.list_repo_files(repo_id=repo_id, repo_type="model"))
+        return path_in_repo in files
+    except Exception as exc:
+        logger.warning("Remote HF verification failed for %s/%s: %s", repo_id, path_in_repo, exc)
+        return False
+
+
 def upload_compact_checkpoint_to_hf(
     model: Optional[nn.Module],
     *,
