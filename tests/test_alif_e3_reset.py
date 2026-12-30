@@ -256,3 +256,106 @@ def test_e3_runner_isolation_historical_guard_and_safe_hf_verification(tmp_path:
     assert res_ok["checkpoint_backup"]["hf_verified_remote"] is True
     assert res_ok["checkpoint_backup"]["local_checkpoint_retained"] is False
     assert not (tmp_path / "e3_ok" / "E3b_base_eta0p50" / "hard_carry_seed42" / "best_trainable_fp16.pt").exists()
+
+
+def test_validation_only_loader_never_reads_train_or_test_csv(tmp_path: Path, monkeypatch):
+    """Requirement 3: Prove load_wojood_single_split('validation') NEVER opens train.csv or test.csv."""
+    import builtins
+    from src.data.wojood_loader import load_wojood_single_split
+
+    (tmp_path / "val.csv").write_text(
+        "sentence_id,token,tags\n1,أعلنت,O\n1,جامعة,B-ORG\n1,بيرزيت,I-ORG B-GPE\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "train.csv").write_text("CORRUPT_DO_NOT_READ\n", encoding="utf-8")
+    (tmp_path / "test.csv").write_text("CORRUPT_DO_NOT_READ\n", encoding="utf-8")
+
+    real_open = builtins.open
+    opened_files = []
+
+    def _guarded_open(file, *args, **kwargs):
+        s = str(file).replace("\\", "/")
+        opened_files.append(s)
+        if s.endswith("/train.csv") or s.endswith("/test.csv"):
+            raise AssertionError(f"FORBIDDEN split file accessed during validation-only load: {s}")
+        return real_open(file, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", _guarded_open)
+    exs, schema, val_path = load_wojood_single_split("validation", data_dir=str(tmp_path), ner_mode="nested")
+    assert len(exs) == 1
+    assert val_path.name == "val.csv"
+    assert not any(f.endswith("/train.csv") or f.endswith("/test.csv") for f in opened_files)
+
+
+def test_checkpoint_integrity_rejects_tiny_dummy_and_unpinned_hf_revision(tmp_path: Path):
+    """Requirements 1 & 2: Reject tiny (128/16/32) checkpoints and refuse unpinned hf:// URIs."""
+    from src.eval.diagnose_wojood_alif_noise import validate_wojood_checkpoint_integrity
+    from src.models.heads.control_heads import MmBertStage2Model
+    from src.models.mmbert_baseline import TinyModernBertBackbone
+
+    # Build a tiny dummy checkpoint (128 / 16 / 32) like the corrupted Dec-24 HF main files
+    bb_tiny = TinyModernBertBackbone(vocab_size=512, hidden_size=128, num_hidden_layers=2)
+    hd_tiny, _ = build_pilot_ner_head("hard_carry", 128, 42, branch_hidden_dim=16, fused_dim=32, use_jit=False)
+    m_tiny = MmBertStage2Model(backbone=bb_tiny, head=hd_tiny, task_type="ner")
+    tiny_payload = {"model_state_dict": m_tiny.state_dict()}
+
+    # Full-size integrity check MUST reject tiny (128/16/32) checkpoint explicitly
+    with pytest.raises(ValueError, match="Checkpoint integrity validation FAILED"):
+        validate_wojood_checkpoint_integrity(
+            tiny_payload, m_tiny,
+            expected_backbone_dim=768, expected_alif_dim=192, expected_fused_dim=384, expected_num_labels=42,
+            enforce_full_size=True,
+        )
+
+    # Unpinned hf:// URI without --checkpoint_revision MUST be refused (no silent fallback to main)
+    with pytest.raises(ValueError, match="Refusing unpinned HF checkpoint download"):
+        run_pretraining_diagnostics(
+            argparse.Namespace(
+                arm="hard_carry",
+                checkpoint="hf://mustaphaelkady/mmbert-alif-checkpoints-public/confirmatory_wojood_v2/hard_carry_seed42/best_trainable_fp16.pt",
+                checkpoint_revision=None,
+                historical_summary_json=None,
+                data_dir="dummy", model_name_or_path="dummy",
+                max_length=64, eval_batch_size=4, fp16=False, noise_prob=0.20,
+                noise_seeds=[301], output_json=None, tiny_dummy_model=True,
+            )
+        )
+
+
+def test_global_hf_upload_guard_blocks_pytest_and_dryrun(monkeypatch):
+    """Requirement 4: Real HF uploads MUST be blocked under pytest/dry_run/tiny_dummy even when HF_TOKEN is set."""
+    from src.utils.hf_checkpoint import upload_compact_checkpoint_to_hf
+
+    monkeypatch.setenv("HF_TOKEN", "hf_fake_token_for_guard_test")
+    monkeypatch.setenv("ALLOW_PROD_HF_UPLOAD", "1")
+    # Inside pytest, PYTEST_CURRENT_TEST is set -> real upload (api_override=None) MUST be blocked!
+    ok_pytest = upload_compact_checkpoint_to_hf(
+        None,
+        repo_id="mustaphaelkady/mmbert-alif-checkpoints-public",
+        stage_prefix="confirmatory_wojood_v2",
+        run_subdir="hard_carry_seed42",
+        epoch=1, global_step=1, best_metric=0.5, metrics={}, is_best=True,
+    )
+    assert ok_pytest is False
+
+    # Even if PYTEST_CURRENT_TEST were cleared, dry_run / tiny_dummy / missing opt-in MUST block!
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    ok_dry = upload_compact_checkpoint_to_hf(
+        None,
+        repo_id="mustaphaelkady/mmbert-alif-checkpoints-public",
+        stage_prefix="confirmatory_wojood_v2",
+        run_subdir="hard_carry_seed42",
+        epoch=1, global_step=1, best_metric=0.5, metrics={}, is_best=True,
+        is_dry_run=True,
+    )
+    assert ok_dry is False
+
+    monkeypatch.setenv("ALLOW_PROD_HF_UPLOAD", "0")
+    ok_no_optin = upload_compact_checkpoint_to_hf(
+        None,
+        repo_id="mustaphaelkady/mmbert-alif-checkpoints-public",
+        stage_prefix="confirmatory_wojood_v2",
+        run_subdir="hard_carry_seed42",
+        epoch=1, global_step=1, best_metric=0.5, metrics={}, is_best=True,
+    )
+    assert ok_no_optin is False

@@ -21,6 +21,7 @@ HF_BACKUP_REPO="${HF_BACKUP_REPO:-mustaphaelkady/mmbert-alif-checkpoints-public}
 
 export TORCH_COMPILE_DISABLE=1
 export TOKENIZERS_PARALLELISM=false
+export ALLOW_PROD_HF_UPLOAD=1
 export TMPDIR="/tmp"
 export XDG_CACHE_HOME="/tmp/cache_${USER}"
 export HF_HOME="/tmp/hf_cache_${USER}"

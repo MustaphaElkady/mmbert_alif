@@ -42,7 +42,7 @@ from src.data.wojood_loader import (
     WojoodExample,
     WojoodLabelSchema,
     create_synthetic_wojood_examples,
-    load_wojood_splits,
+    load_wojood_single_split,
     wojood_collate_fn,
 )
 from src.eval.arabic_robustness import perturb_wojood_examples
@@ -50,7 +50,10 @@ from src.eval.wojood_confirmatory_ft import evaluate_ft_model_with_paired_counts
 from src.models.heads.control_heads import MmBertStage2Model, build_pilot_ner_head
 from src.models.mmbert_baseline import TinyModernBertBackbone, load_mmbert_backbone
 from src.train_baseline import get_amp_autocast, str2bool
-from src.utils.hf_checkpoint import load_compact_trainable_state, resolve_checkpoint_path
+from src.utils.hf_checkpoint import (
+    load_compact_trainable_state,
+    resolve_checkpoint_with_metadata,
+)
 
 logger = logging.getLogger("diagnose_wojood_alif_noise")
 
@@ -304,6 +307,101 @@ def compute_delta_spike_interaction(
     }
 
 
+def validate_wojood_checkpoint_integrity(
+    payload: Dict[str, Any],
+    model: torch.nn.Module,
+    *,
+    expected_backbone_dim: int = 768,
+    expected_alif_dim: int = 192,
+    expected_fused_dim: int = 384,
+    expected_num_labels: int = 42,
+    enforce_full_size: bool = True,
+) -> Dict[str, Any]:
+    """Validate checkpoint dimensions, trainable parameter coverage, and exact tensor shapes BEFORE loading.
+
+    Explicitly rejects tiny dummy checkpoints (e.g. 128/16/32) or missing/incompatible trainable weights.
+    """
+    state_dict = payload["model_state_dict"] if "model_state_dict" in payload else payload
+    if not isinstance(state_dict, dict) or not state_dict:
+        raise ValueError("Checkpoint payload does not contain a valid non-empty state_dict.")
+
+    errors: List[str] = []
+
+    # 1. Explicit full-size architectural dimension checks
+    if enforce_full_size:
+        cls_w = state_dict.get("head.classifier.weight")
+        if cls_w is None:
+            errors.append("Missing 'head.classifier.weight' in checkpoint.")
+        elif tuple(cls_w.shape) != (expected_num_labels, expected_fused_dim):
+            errors.append(
+                f"Classifier weight shape mismatch: got {tuple(cls_w.shape)}, "
+                f"expected ({expected_num_labels}, {expected_fused_dim})."
+            )
+
+        fast_beta = state_dict.get("head.core.fast_branch.fwd_alif.raw_beta")
+        slow_beta = state_dict.get("head.core.slow_branch.fwd_alif.raw_beta")
+        if fast_beta is None or slow_beta is None:
+            errors.append("Missing ALIF branch 'raw_beta' tensors in checkpoint.")
+        else:
+            if tuple(fast_beta.shape) != (expected_alif_dim,):
+                errors.append(f"Fast ALIF hidden dim mismatch: got {tuple(fast_beta.shape)}, expected ({expected_alif_dim},).")
+            if tuple(slow_beta.shape) != (expected_alif_dim,):
+                errors.append(f"Slow ALIF hidden dim mismatch: got {tuple(slow_beta.shape)}, expected ({expected_alif_dim},).")
+
+        fast_in = state_dict.get("head.core.fast_branch.fwd_alif.input_proj.weight")
+        if fast_in is None:
+            errors.append("Missing 'head.core.fast_branch.fwd_alif.input_proj.weight' in checkpoint.")
+        elif tuple(fast_in.shape) != (expected_alif_dim, expected_backbone_dim):
+            errors.append(
+                f"Backbone->ALIF input_proj shape mismatch: got {tuple(fast_in.shape)}, "
+                f"expected ({expected_alif_dim}, {expected_backbone_dim})."
+            )
+
+        fus_w = state_dict.get("head.core.fusion_proj.0.weight")
+        if fus_w is None:
+            errors.append("Missing 'head.core.fusion_proj.0.weight' in checkpoint.")
+        elif tuple(fus_w.shape) != (expected_fused_dim, 8 * expected_alif_dim):
+            errors.append(
+                f"Fusion projection shape mismatch: got {tuple(fus_w.shape)}, "
+                f"expected ({expected_fused_dim}, {8 * expected_alif_dim})."
+            )
+
+    # 2. Exact trainable parameter key & shape parity against target model
+    model_trainable = {name: tuple(p.shape) for name, p in model.named_parameters() if p.requires_grad}
+    model_all = {name: tuple(t.shape) for name, t in model.state_dict().items()}
+
+    missing_trainable = [k for k in model_trainable if k not in state_dict]
+    unexpected_keys = [k for k in state_dict if k not in model_all]
+    shape_mismatches = [
+        f"{k}: ckpt={tuple(state_dict[k].shape)} vs model={model_all[k]}"
+        for k in state_dict
+        if k in model_all and tuple(state_dict[k].shape) != model_all[k]
+    ]
+
+    if missing_trainable:
+        errors.append(f"Missing {len(missing_trainable)} trainable keys (e.g. {missing_trainable[:5]}).")
+    if unexpected_keys:
+        errors.append(f"Found {len(unexpected_keys)} unexpected keys (e.g. {unexpected_keys[:5]}).")
+    if shape_mismatches:
+        errors.append(f"Found {len(shape_mismatches)} shape mismatches (e.g. {shape_mismatches[:5]}).")
+
+    if errors:
+        raise ValueError("Checkpoint integrity validation FAILED:\n  - " + "\n  - ".join(errors))
+
+    return {
+        "verified": True,
+        "enforce_full_size": bool(enforce_full_size),
+        "verified_trainable_keys": len(model_trainable),
+        "missing_trainable_keys": 0,
+        "unexpected_keys": 0,
+        "shape_mismatches": 0,
+        "classifier_shape": list(state_dict["head.classifier.weight"].shape) if "head.classifier.weight" in state_dict else None,
+        "fast_alif_dim": int(state_dict["head.core.fast_branch.fwd_alif.raw_beta"].shape[0]) if "head.core.fast_branch.fwd_alif.raw_beta" in state_dict else None,
+        "backbone_input_dim": int(state_dict["head.core.fast_branch.fwd_alif.input_proj.weight"].shape[1]) if "head.core.fast_branch.fwd_alif.input_proj.weight" in state_dict else None,
+        "fused_dim": int(state_dict["head.core.fusion_proj.0.weight"].shape[0]) if "head.core.fusion_proj.0.weight" in state_dict else None,
+    }
+
+
 def run_pretraining_diagnostics(args: argparse.Namespace) -> Dict[str, Any]:
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s", datefmt="%H:%M:%S", force=True
@@ -312,6 +410,7 @@ def run_pretraining_diagnostics(args: argparse.Namespace) -> Dict[str, Any]:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     use_fp16 = bool(args.fp16) and device.type == "cuda"
 
+    val_file_used: Optional[str] = None
     if args.tiny_dummy_model:
         tokenizer = SimpleArabicTokenizer(vocab_size=2048)
         backbone = TinyModernBertBackbone(vocab_size=2048, hidden_size=128, num_hidden_layers=2)
@@ -327,8 +426,11 @@ def run_pretraining_diagnostics(args: argparse.Namespace) -> Dict[str, Any]:
             freeze_embeddings=True,
             gradient_checkpointing=False,
         )
-        splits, schema = load_wojood_splits(dataset_name="SinaLab/Wojood", ner_mode="nested", data_dir=args.data_dir)
-        val_ex = list(splits["validation"])
+        # Strict validation-only loader: NEVER opens or reads train.csv or test.csv!
+        val_ex, schema, val_path = load_wojood_single_split(
+            "validation", data_dir=args.data_dir, ner_mode="nested"
+        )
+        val_file_used = str(val_path)
         branch_h, fused_d, max_len = 192, 384, int(args.max_length)
 
     head, head_info = build_pilot_ner_head(
@@ -341,9 +443,30 @@ def run_pretraining_diagnostics(args: argparse.Namespace) -> Dict[str, Any]:
         use_jit=not args.tiny_dummy_model,
     )
     model = MmBertStage2Model(backbone=backbone, head=head, task_type="ner").to(device)
+
+    ckpt_provenance: Optional[Dict[str, Any]] = None
+    ckpt_integrity: Optional[Dict[str, Any]] = None
     if args.checkpoint:
-        ckpt_path = resolve_checkpoint_path(args.checkpoint)
-        load_compact_trainable_state(model, ckpt_path, map_location=device, strict_trainable=False)
+        ckpt_rev = getattr(args, "checkpoint_revision", None)
+        if str(args.checkpoint).startswith("hf://") and not ckpt_rev:
+            raise ValueError(
+                "Refusing unpinned HF checkpoint download: pass explicit --checkpoint_revision "
+                "(never silently fall back to main)."
+            )
+        ckpt_path, ckpt_provenance = resolve_checkpoint_with_metadata(
+            args.checkpoint, revision=ckpt_rev
+        )
+        payload = torch.load(str(ckpt_path), map_location=device, weights_only=False)
+        ckpt_integrity = validate_wojood_checkpoint_integrity(
+            payload,
+            model,
+            expected_backbone_dim=768,
+            expected_alif_dim=192,
+            expected_fused_dim=384,
+            expected_num_labels=42,
+            enforce_full_size=not args.tiny_dummy_model,
+        )
+        load_compact_trainable_state(model, payload, map_location=device, strict_trainable=True)
     if hasattr(model, "set_gamma_scale"):
         model.set_gamma_scale(1.0)
 
@@ -354,6 +477,27 @@ def run_pretraining_diagnostics(args: argparse.Namespace) -> Dict[str, Any]:
     clean_diag = collect_alif_neuronal_diagnostics(
         model, val_ex, tokenizer, schema, max_len, int(args.eval_batch_size), device, use_fp16
     )
+
+    # Compare restored clean validation F1 against historical Wojood v2 summary if provided/found
+    hist_cmp: Optional[Dict[str, Any]] = None
+    hist_path_str = getattr(args, "historical_summary_json", None)
+    if hist_path_str and Path(hist_path_str).is_file():
+        hist_data = json.loads(Path(hist_path_str).read_text(encoding="utf-8"))
+        hist_clean = hist_data.get("val_clean_metrics", {})
+        h_nf1 = hist_clean.get("nested_micro_f1")
+        h_if1 = hist_clean.get("inner_nested_micro_f1")
+        r_nf1 = clean_eval["metrics"]["nested_micro_f1"]
+        r_if1 = clean_eval["metrics"]["inner_nested_micro_f1"]
+        hist_cmp = {
+            "historical_summary_path": str(hist_path_str),
+            "historical_val_nested_f1": h_nf1,
+            "restored_val_nested_f1": r_nf1,
+            "abs_nested_f1_diff_pts": round(abs(r_nf1 - float(h_nf1)) * 100.0, 4) if h_nf1 is not None else None,
+            "historical_val_inner_f1": h_if1,
+            "restored_val_inner_f1": r_if1,
+            "abs_inner_f1_diff_pts": round(abs(r_if1 - float(h_if1)) * 100.0, 4) if h_if1 is not None else None,
+            "within_0p10_pts": bool(abs(r_nf1 - float(h_nf1)) * 100.0 <= 0.10) if h_nf1 is not None else None,
+        }
 
     noisy_reports: Dict[str, Any] = {}
     for ns in args.noise_seeds:
@@ -376,8 +520,15 @@ def run_pretraining_diagnostics(args: argparse.Namespace) -> Dict[str, Any]:
     report = {
         "purpose": "pre_training_wojood_alif_noise_diagnostics_validation_only",
         "test_opened": False,
+        "train_split_accessed": False,
+        "test_split_accessed": False,
+        "validation_file_loaded": val_file_used,
         "arm": args.arm,
         "checkpoint": args.checkpoint,
+        "checkpoint_revision": getattr(args, "checkpoint_revision", None),
+        "checkpoint_provenance": ckpt_provenance,
+        "checkpoint_integrity": ckpt_integrity,
+        "historical_clean_val_comparison": hist_cmp,
         "val_size": len(val_ex),
         "clean_text_sha256": clean_hash,
         "noise_prob": float(args.noise_prob),
@@ -404,6 +555,8 @@ def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Pre-training clean vs noisy Wojood ALIF diagnostics (val only)")
     p.add_argument("--arm", type=str, choices=["hard_carry", "soft_carry"], default="hard_carry")
     p.add_argument("--checkpoint", type=str, default=None, help="Local path or hf:// URI of existing Wojood v2 ckpt")
+    p.add_argument("--checkpoint_revision", type=str, default=None, help="Explicit pinned HF git revision (never falls back to main)")
+    p.add_argument("--historical_summary_json", type=str, default=None, help="Optional historical confirmatory_summary.json for clean-val verification")
     p.add_argument("--data_dir", type=str, default="data/wojood")
     p.add_argument("--model_name_or_path", type=str, default="jhu-clsp/mmbert-base")
     p.add_argument("--max_length", type=int, default=512)

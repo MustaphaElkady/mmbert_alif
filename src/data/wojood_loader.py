@@ -363,6 +363,49 @@ def _load_wojood_local_file(
     return examples
 
 
+def load_wojood_single_split(
+    split_name: str,
+    *,
+    data_dir: str,
+    ner_mode: str = "nested",
+    entity_types: Optional[Sequence[str]] = None,
+    max_samples: Optional[int] = None,
+) -> Tuple[List[WojoodExample], WojoodLabelSchema, Path]:
+    """Load ONLY a single local Wojood split (e.g. 'validation') without ever touching other split files.
+
+    Guarantees strict test/train isolation during validation-only diagnostics:
+    `train.csv` and `test.csv` are never opened, stated, or read when `split_name == 'validation'`.
+    Preserves the exact `_load_wojood_local_file` parsing behavior.
+    """
+    split_candidates = {
+        "train": ["train.csv", "train.tsv", "train.txt", "train.conll"],
+        "validation": ["val.csv", "dev.csv", "validation.csv", "val.tsv", "dev.tsv", "val.txt", "dev.txt"],
+        "test": ["test.csv", "test.tsv", "test.txt", "test.conll"],
+    }
+    if split_name not in split_candidates:
+        raise ValueError(f"Unsupported split_name '{split_name}'. Use one of {list(split_candidates.keys())}.")
+
+    base = Path(data_dir)
+    if not base.exists():
+        raise FileNotFoundError(f"Wojood data_dir not found: {base}")
+
+    schema = WojoodLabelSchema(entity_types=entity_types or WOJOOD_ENTITY_TYPES, mode=ner_mode)
+    for fname in split_candidates[split_name]:
+        fpath = base / fname
+        if fpath.exists():
+            logger.info("Loading local Wojood split '%s' ONLY from %s...", split_name, fpath)
+            examples = _load_wojood_local_file(
+                fpath, ner_mode=ner_mode, schema=schema, max_samples=max_samples
+            )
+            logger.info("Loaded local Wojood split '%s' ONLY: %d examples", split_name, len(examples))
+            return examples, schema, fpath
+
+    raise FileNotFoundError(
+        f"No local file found for Wojood split '{split_name}' in {base} "
+        f"(searched: {split_candidates[split_name]})."
+    )
+
+
 def load_wojood_splits(
     dataset_name: str = "SinaLab/Wojood",
     ner_mode: str = "nested",

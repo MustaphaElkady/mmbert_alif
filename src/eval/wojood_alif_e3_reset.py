@@ -450,6 +450,8 @@ def run_e3_reset_experiment(args: argparse.Namespace, *, hf_api_override: Option
             is_best=True,
             extra_files=[summary_path, counts_path],
             api_override=hf_api_override,
+            is_dry_run=bool(args.dry_run),
+            is_tiny_dummy=bool(args.tiny_dummy_model),
         )
         remote_pt = f"{args.hf_stage_prefix}/{run_subdir}/best_trainable_fp16.pt"
         verified = bool(uploaded) and verify_hf_file_exists(

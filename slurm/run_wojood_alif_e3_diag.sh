@@ -38,12 +38,17 @@ if [ ! -f "${PYDEPS}/.ready" ]; then
 fi
 export PYTHONPATH="${PYDEPS}:${PYTHONPATH:-}"
 
-# Pre-training clean vs noisy (p=0.20) validation diagnostics on EXISTING Wojood v2 checkpoints (seed 42)
+export ALLOW_PROD_HF_UPLOAD=0
+RECOVERY_REV="8ee056257edcedf7c2f0fd2f47cb752fc2d91e48"
+
+# Pre-training clean vs noisy (p=0.20) validation-only diagnostics on PINNED historical Wojood v2 checkpoints (seed 42)
 for ARM in hard_carry soft_carry; do
-    echo "=== Pre-training diagnostics: ${ARM} (seed 42, val only) ==="
+    echo "=== Pre-training diagnostics: ${ARM} (seed 42, rev=${RECOVERY_REV}, val ONLY) ==="
     python3 src/eval/diagnose_wojood_alif_noise.py \
         --arm "${ARM}" \
         --checkpoint "hf://${HF_BACKUP_REPO}/confirmatory_wojood_v2/${ARM}_seed42/best_trainable_fp16.pt" \
+        --checkpoint_revision "${RECOVERY_REV}" \
+        --historical_summary_json "results/confirmatory_wojood_v2/${ARM}_seed42/confirmatory_summary.json" \
         --data_dir data/wojood \
         --model_name_or_path jhu-clsp/mmbert-base \
         --max_length 512 \

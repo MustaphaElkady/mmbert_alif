@@ -15,6 +15,7 @@ Why this exists:
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import shutil
@@ -140,15 +141,26 @@ def load_compact_trainable_state(
     return missing, unexpected, meta
 
 
-def resolve_checkpoint_path(
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def resolve_checkpoint_with_metadata(
     spec: Union[str, Path],
     *,
     token: Optional[str] = None,
-) -> Path:
-    """Resolve either a local checkpoint path or an `hf://<owner>/<repo>/<file>` URI.
+    revision: Optional[str] = None,
+) -> Tuple[Path, Dict[str, Any]]:
+    """Resolve a local path or `hf://<owner>/<repo>/<file>` URI with explicit revision pinning.
 
-    Downloads HF Hub files into `$HF_HUB_CACHE` (node-local `/tmp` on HPC) so
-    zero home-directory disk quota is consumed.
+    When `revision` is supplied for an `hf://` URI, downloads strictly from that exact
+    commit/revision via `hf_hub_download(..., revision=revision)` into `$HF_HUB_CACHE`
+    (node-local `/tmp`) and NEVER silently falls back to `main`.
+    Returns `(local_path, provenance_dict)` including size_bytes and SHA-256.
     """
     spec_str = str(spec).strip()
     if spec_str.startswith("hf://"):
@@ -163,19 +175,56 @@ def resolve_checkpoint_path(
         hf_token = token or os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN")
         from huggingface_hub import hf_hub_download
 
-        logger.info("Downloading compact checkpoint from HF Hub: %s / %s", repo_id, filename)
-        local_file = hf_hub_download(
-            repo_id=repo_id,
-            filename=filename,
-            repo_type="model",
-            token=hf_token,
+        logger.info(
+            "Downloading compact checkpoint from HF Hub: %s / %s (revision=%s)",
+            repo_id, filename, revision or "default",
         )
-        return Path(local_file)
+        local_file = Path(
+            hf_hub_download(
+                repo_id=repo_id,
+                filename=filename,
+                repo_type="model",
+                revision=revision,
+                token=hf_token,
+            )
+        )
+        meta = {
+            "source": "huggingface_hub",
+            "repo_id": repo_id,
+            "revision": revision or "default",
+            "remote_path": filename,
+            "resolved_local_path": str(local_file),
+            "size_bytes": int(local_file.stat().st_size),
+            "size_mib": round(local_file.stat().st_size / (1024.0 ** 2), 2),
+            "sha256": _sha256_file(local_file),
+        }
+        return local_file, meta
 
     local_path = Path(spec_str)
     if not local_path.exists():
         raise FileNotFoundError(f"Checkpoint file not found: {local_path}")
-    return local_path
+    meta = {
+        "source": "local_file",
+        "repo_id": None,
+        "revision": revision,
+        "remote_path": None,
+        "resolved_local_path": str(local_path.resolve()),
+        "size_bytes": int(local_path.stat().st_size),
+        "size_mib": round(local_path.stat().st_size / (1024.0 ** 2), 2),
+        "sha256": _sha256_file(local_path),
+    }
+    return local_path, meta
+
+
+def resolve_checkpoint_path(
+    spec: Union[str, Path],
+    *,
+    token: Optional[str] = None,
+    revision: Optional[str] = None,
+) -> Path:
+    """Resolve either a local checkpoint path or an `hf://<owner>/<repo>/<file>` URI."""
+    path, _ = resolve_checkpoint_with_metadata(spec, token=token, revision=revision)
+    return path
 
 
 def load_dense_teacher_weights(
@@ -286,17 +335,44 @@ def upload_compact_checkpoint_to_hf(
     token: Optional[str] = None,
     tmp_root: Optional[str] = None,
     api_override: Optional[Any] = None,
+    allow_production_upload: Optional[bool] = None,
+    is_dry_run: bool = False,
+    is_tiny_dummy: bool = False,
 ) -> bool:
     """Upload compact FP16 trainable weights + JSON metrics to HF Hub and delete local temp file.
 
-    - Writes temporary `.pt` ONLY inside `tmp_root` (defaults to `TMPDIR` / `/tmp`).
-    - Immediately deletes the temp directory in `finally:` so 0 MB remains on disk.
-    - Respects public repos (`private = "public" not in repo_id.lower()`) and ignores
-      `create_repo` errors if the repository already exists.
-    - Never raises on network/auth failure so long HPC training runs are never interrupted.
+    Safety guards against accidental production overwrites (bypassed ONLY when `api_override` mock is used):
+    - Blocks ALL real uploads when running under `pytest` (`PYTEST_CURRENT_TEST` set).
+    - Blocks ALL real uploads when `is_dry_run=True` or `is_tiny_dummy=True`.
+    - Requires explicit opt-in (`allow_production_upload=True` or env `ALLOW_PROD_HF_UPLOAD=1`)
+      for real production uploads to prevent accidental overwrites even when `HF_TOKEN` is set.
+    - Blocks tiny dummy weight uploads (< 10M trainable params) unless explicitly opted in.
     """
     if not repo_id:
         return False
+
+    if api_override is None:
+        if os.environ.get("PYTEST_CURRENT_TEST"):
+            logger.warning(
+                "BLOCKED real HF upload to '%s/%s/%s' inside pytest session (use mock api_override for tests).",
+                repo_id, stage_prefix, run_subdir,
+            )
+            return False
+        if is_dry_run or is_tiny_dummy:
+            logger.warning(
+                "BLOCKED real HF upload to '%s/%s/%s' during dry_run/tiny_dummy_model.",
+                repo_id, stage_prefix, run_subdir,
+            )
+            return False
+        env_allow = os.environ.get("ALLOW_PROD_HF_UPLOAD", "0").strip().lower() in ("1", "true", "yes")
+        explicit_allow = allow_production_upload if allow_production_upload is not None else env_allow
+        if not explicit_allow:
+            logger.warning(
+                "BLOCKED real HF upload to '%s/%s/%s': explicit opt-in required "
+                "(set ALLOW_PROD_HF_UPLOAD=1 or allow_production_upload=True).",
+                repo_id, stage_prefix, run_subdir,
+            )
+            return False
 
     hf_token = token or os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN")
     if not hf_token and api_override is None:

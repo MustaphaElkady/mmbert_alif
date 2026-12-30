@@ -146,7 +146,11 @@ def test_v2_seed42_technical_dry_run_all_five_arms_dual_policies(tmp_path: Path)
             dry_run=True,
             tiny_dummy_model=True,
         )
-        res = run_confirmatory_ft(args)
+        from unittest.mock import patch
+
+        with patch("src.eval.wojood_confirmatory_ft.upload_compact_checkpoint_to_hf") as mock_up:
+            res = run_confirmatory_ft(args)
+            mock_up.assert_not_called() if not __import__("os").environ.get("HF_TOKEN") else None
         assert res["mode"] == "train_and_eval"
         assert res["test_opened"] is False
         assert res["val_clean_metrics"]["evaluation_policy"] == "official"
