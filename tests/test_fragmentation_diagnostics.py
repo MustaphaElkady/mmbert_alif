@@ -293,3 +293,87 @@ def test_per_neuron_passive_retention_and_non_alif_checkpoint_validation():
         # Matching non-full-size passes cleanly for all non-ALIF arms
         ok = validate_wojood_checkpoint_integrity(payload, m, arm_name=arm, enforce_full_size=False)
         assert ok["verified"] is True and ok["arm_name"] == arm
+
+
+def test_stage_d_prevents_readout_substitution_and_separates_primary_from_sensitivity(tmp_path: Path):
+    """Regression test: Stage D MUST use paired_counts_endpoint as PRIMARY and NEVER substitute first_copy."""
+    def _counts(tp_val: int, fp_val: int, fn_val: int, n: int = 20):
+        return {
+            "sentence_ids": [f"val_{i:05d}" for i in range(n)],
+            "tp": [tp_val] * n, "fp": [fp_val] * n, "fn": [fn_val] * n,
+            "inner_tp": [tp_val] * n, "inner_fp": [fp_val] * n, "inner_fn": [fn_val] * n,
+        }
+
+    def _exp(ep_tp: int, fc_tp: int):
+        m_ep = {"nested_micro_f1": ep_tp / 2.0, "inner_entity_f1": ep_tp / 2.0, "outer_entity_f1": ep_tp / 2.0,
+                "gold_inner_span_recall": ep_tp / 2.0, "nested_structure_recall": ep_tp / 2.0, "boundary_f1": ep_tp / 2.0}
+        m_fc = {"nested_micro_f1": fc_tp / 2.0, "inner_entity_f1": fc_tp / 2.0, "outer_entity_f1": fc_tp / 2.0,
+                "gold_inner_span_recall": fc_tp / 2.0, "nested_structure_recall": fc_tp / 2.0, "boundary_f1": fc_tp / 2.0}
+        return {
+            "primary_readout": "direction_aware_endpoint",
+            "metrics_direction_aware_endpoint": m_ep,
+            "metrics_first_copy": m_fc,
+            "metrics_last_copy": m_ep,
+            "metrics_mean_copies": m_ep,
+            "paired_counts_endpoint": _counts(ep_tp, 2 - ep_tp, 2 - ep_tp),
+            "paired_counts_first_copy": _counts(fc_tp, 2 - fc_tp, 2 - fc_tp),
+            "neuronal_summary": {"slow_membrane_mean": 0.5},
+        }
+
+    # Construct opposite signs: endpoint gives D3 > D1 (+50 pts), first_copy gives D3 < D1 (-50 pts)!
+    ctrl = {
+        "runs": {
+            "hard_carry_seed42": {
+                "arm": "hard_carry", "seed": "42",
+                "experiments": {
+                    "D0_original": _exp(2, 2),
+                    "D1_repeat_k4": _exp(1, 2),
+                    "D3_decay_current_k4": _exp(2, 1),
+                    "D1_hetero_repeat": _exp(1, 2),
+                    "D2_hetero_decay_only": _exp(1, 2),
+                    "D3_hetero_decay_current": _exp(2, 1),
+                    "D4_hetero_shuffled_negctrl": _exp(1, 2),
+                    "D5_hetero_global_beta_ctrl": _exp(1, 2),
+                },
+            },
+            "soft_carry_seed42": {
+                "arm": "soft_carry", "seed": "42",
+                "experiments": {
+                    "D0_original": _exp(2, 2),
+                    "D1_repeat_k4": _exp(0, 2),
+                    "D3_decay_current_k4": _exp(2, 0),
+                    "D1_hetero_repeat": _exp(0, 2),
+                    "D2_hetero_decay_only": _exp(1, 2),
+                    "D3_hetero_decay_current": _exp(2, 0),
+                    "D4_hetero_shuffled_negctrl": _exp(0, 2),
+                    "D5_hetero_global_beta_ctrl": _exp(1, 2),
+                },
+            },
+        }
+    }
+    (tmp_path / "controlled_fragmentation.json").write_text(json.dumps(ctrl), encoding="utf-8")
+    generate_summary_csv_and_figures(tmp_path, n_bootstrap=100)
+    st = json.loads((tmp_path / "statistical_analysis.json").read_text(encoding="utf-8"))
+
+    # Primary MUST be positive (+50 pts Hard, +100 pts Soft, Delta_spike = -50 pts)
+    assert st["primary_endpoint_comparisons"]["seed42_k4_hard_D3_vs_D1"]["abs_f1_diff_pts"] == 50.0
+    assert st["primary_endpoint_comparisons"]["seed42_k4_soft_D3_vs_D1"]["abs_f1_diff_pts"] == 100.0
+    assert st["primary_endpoint_delta_spike_interactions"]["seed42_k4_D3_vs_D1"]["delta_spike_pts"] == -50.0
+    assert st["delta_spike_interactions"]["seed42_k4_D3_vs_D1"]["delta_spike_pts"] == -50.0
+    # Sensitivity (first_copy) MUST be negative (-50 pts Hard, -100 pts Soft, Delta_spike = +50 pts)
+    assert st["sensitivity_first_copy_comparisons"]["seed42_k4_hard_D3_vs_D1"]["abs_f1_diff_pts"] == -50.0
+    assert st["sensitivity_first_copy_delta_spike_interactions"]["seed42_k4_D3_vs_D1"]["delta_spike_pts"] == 50.0
+    # Baseline repetition resistance & heterogeneous D1-D5 & descriptive readouts present
+    assert st["baseline_repetition_resistance"]["seed42_k4_D1_vs_D0"]["delta_spike_pts"] == 50.0
+    assert "seed42_hard_D3_vs_D4_negctrl" in st["heterogeneous_comparisons"]
+    assert "last_copy" in st["descriptive_readout_comparisons"]["hard_carry_seed42"]["D3_decay_current_k4"]
+    assert "mean_copies" in st["descriptive_readout_comparisons"]["hard_carry_seed42"]["D3_decay_current_k4"]
+    assert "exploratory_validation_evidence_single_seed" in st["evidence_classification"]
+
+    # Missing paired_counts_endpoint MUST raise KeyError (refusing silent fallback to first_copy!)
+    del ctrl["runs"]["hard_carry_seed42"]["experiments"]["D3_decay_current_k4"]["paired_counts_endpoint"]
+    bad_dir = tmp_path / "missing_ep"
+    bad_dir.mkdir()
+    (bad_dir / "controlled_fragmentation.json").write_text(json.dumps(ctrl), encoding="utf-8")
+    with pytest.raises(KeyError, match="Refusing silent readout substitution"):
+        generate_summary_csv_and_figures(bad_dir, n_bootstrap=50)

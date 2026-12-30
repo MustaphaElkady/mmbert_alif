@@ -371,7 +371,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--max_length", type=int, default=512)
     p.add_argument("--eval_batch_size", type=int, default=16)
     p.add_argument("--fp16", type=str2bool, default=True)
-    p.add_argument("--n_bootstrap", type=int, default=2000)
+    p.add_argument("--n_bootstrap", type=int, default=5000)
     p.add_argument("--output_dir", type=str, default=DEFAULT_DIAG_OUTPUT_DIR)
     p.add_argument("--tiny_dummy_model", action="store_true")
     return p.parse_args()

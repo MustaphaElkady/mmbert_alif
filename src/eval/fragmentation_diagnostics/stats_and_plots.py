@@ -142,12 +142,55 @@ def hierarchical_seed_sentence_bootstrap(
     }
 
 
+def _require_paired_counts(exp: Dict[str, Any], key: str, exp_name: str) -> Dict[str, Sequence[int]]:
+    """Strictly fetch the requested paired-count table; NEVER silently substitute another readout."""
+    if key not in exp or not exp[key]:
+        raise KeyError(
+            f"Missing required paired counts key '{key}' in experiment '{exp_name}'. "
+            "Refusing silent readout substitution."
+        )
+    return exp[key]
+
+
+def _extract_descriptive_readouts(exps: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+    """Collect descriptive metrics for all four readouts across every D0–D5 condition."""
+    out: Dict[str, Dict[str, Any]] = {}
+    for exp_name, exp in sorted(exps.items()):
+        entry: Dict[str, Any] = {}
+        for rkey in (
+            "metrics_direction_aware_endpoint",
+            "metrics_first_copy",
+            "metrics_last_copy",
+            "metrics_mean_copies",
+        ):
+            m = exp.get(rkey)
+            if m:
+                entry[rkey.replace("metrics_", "")] = {
+                    "nested_micro_f1_pts": round(float(m["nested_micro_f1"]) * 100.0, 4),
+                    "inner_entity_f1_pts": round(float(m["inner_entity_f1"]) * 100.0, 4),
+                    "outer_entity_f1_pts": round(float(m["outer_entity_f1"]) * 100.0, 4),
+                    "gold_inner_span_recall_pts": round(float(m["gold_inner_span_recall"]) * 100.0, 4),
+                    "nested_structure_recall_pts": round(float(m["nested_structure_recall"]) * 100.0, 4),
+                    "boundary_f1_pts": round(float(m["boundary_f1"]) * 100.0, 4),
+                }
+        out[exp_name] = entry
+    return out
+
+
 def generate_summary_csv_and_figures(
     out_dir: Path,
     *,
-    n_bootstrap: int = 2000,
+    n_bootstrap: int = 5000,
+    rng_seed: int = 2026,
 ) -> Dict[str, Any]:
-    """Read Stage A/B/C JSONs from `out_dir`, compute `statistical_analysis.json`, `summary.csv`, and 10 figures."""
+    """Read Stage A/B/C JSONs from `out_dir`, compute corrected `statistical_analysis.json`,
+    `summary.csv`, and publication-quality figures (PDF + PNG).
+
+    STRICT READOUT POLICY (fixes Stage C vs Stage D inconsistency):
+    - Primary inferential analysis uses `paired_counts_endpoint` (`direction_aware_endpoint`).
+    - `paired_counts_first_copy` (`first_copy`) is reported ONLY as a separate sensitivity analysis.
+    - `last_copy` and `mean_copies` are reported as descriptive comparisons.
+    """
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -164,43 +207,126 @@ def generate_summary_csv_and_figures(
     neuro_data = json.loads(neuro_path.read_text(encoding="utf-8")) if neuro_path.is_file() else {}
     ctrl_data = json.loads(ctrl_path.read_text(encoding="utf-8")) if ctrl_path.is_file() else {}
 
-    # 1. Statistical analysis (paired comparisons + Delta_spike for D3 vs D1 across Hard vs Soft)
+    ctrl_runs = ctrl_data.get("runs", {})
+    n_seeds = len({r.get("seed", "42") for r in ctrl_runs.values()}) if ctrl_runs else 0
+
     stat_out: Dict[str, Any] = {
-        "evidence_classification": "exploratory_validation_diagnostics (NOT held-out confirmatory test)",
+        "schema_version": "stage_d_corrected_v2",
+        "evidence_classification": (
+            f"exploratory_validation_evidence_single_seed (n_training_seeds={n_seeds}; "
+            "NOT held-out confirmatory test)"
+            if n_seeds <= 1
+            else f"exploratory_validation_evidence_multi_seed (n_training_seeds={n_seeds}; NOT held-out test)"
+        ),
+        "n_bootstrap": int(n_bootstrap),
+        "rng_seed": int(rng_seed),
+        "readout_policy": {
+            "primary_readout": "direction_aware_endpoint (paired_counts_endpoint)",
+            "sensitivity_readout": "first_copy (paired_counts_first_copy)",
+            "descriptive_readouts": ["last_copy", "mean_copies"],
+            "correction_note": (
+                "Fixes prior Stage D readout substitution bug where paired_counts_first_copy was "
+                "used despite Stage C declaring direction_aware_endpoint as primary_readout."
+            ),
+        },
+        # Primary: direction_aware_endpoint
+        "primary_endpoint_comparisons": {},
+        "primary_endpoint_delta_spike_interactions": {},
+        "baseline_repetition_resistance": {},
+        "heterogeneous_comparisons": {},
+        # Sensitivity: first_copy
+        "sensitivity_first_copy_comparisons": {},
+        "sensitivity_first_copy_delta_spike_interactions": {},
+        # Descriptive: all 4 readouts (incl. last_copy & mean_copies)
+        "descriptive_readout_comparisons": {},
+        # Backward-compatible top-level aliases pointing strictly to PRIMARY endpoint results
         "controlled_fragmentation_comparisons": {},
         "delta_spike_interactions": {},
     }
-    ctrl_runs = ctrl_data.get("runs", {})
+
+    for run_key, r in sorted(ctrl_runs.items()):
+        stat_out["descriptive_readout_comparisons"][run_key] = _extract_descriptive_readouts(r["experiments"])
+
     for seed_str in sorted({r.get("seed", "42") for r in ctrl_runs.values()}):
         h_key = f"hard_carry_seed{seed_str}"
         s_key = f"soft_carry_seed{seed_str}"
-        if h_key in ctrl_runs and s_key in ctrl_runs:
-            h_exps = ctrl_runs[h_key]["experiments"]
-            s_exps = ctrl_runs[s_key]["experiments"]
-            for k in (2, 3, 4):
-                d1_k = f"D1_repeat_k{k}"
-                d3_k = f"D3_decay_current_k{k}"
-                if d1_k in h_exps and d3_k in h_exps and d1_k in s_exps and d3_k in s_exps:
-                    h_cmp = paired_sentence_bootstrap_comparison(
-                        h_exps[d3_k]["paired_counts_first_copy"],
-                        h_exps[d1_k]["paired_counts_first_copy"],
-                        n_bootstrap=n_bootstrap,
+        if h_key not in ctrl_runs or s_key not in ctrl_runs:
+            continue
+        h_exps = ctrl_runs[h_key]["experiments"]
+        s_exps = ctrl_runs[s_key]["experiments"]
+
+        # 1. Uniform k in {2, 3, 4}: Primary (endpoint) + Sensitivity (first_copy) + Baseline Resistance (D1_k - D0)
+        for k in (2, 3, 4):
+            d1_k = f"D1_repeat_k{k}"
+            d3_k = f"D3_decay_current_k{k}"
+            if d1_k in h_exps and d3_k in h_exps and d1_k in s_exps and d3_k in s_exps:
+                # Primary: direction_aware_endpoint (STRICT — fails loudly if missing!)
+                h_d3_ep = _require_paired_counts(h_exps[d3_k], "paired_counts_endpoint", f"{h_key}/{d3_k}")
+                h_d1_ep = _require_paired_counts(h_exps[d1_k], "paired_counts_endpoint", f"{h_key}/{d1_k}")
+                s_d3_ep = _require_paired_counts(s_exps[d3_k], "paired_counts_endpoint", f"{s_key}/{d3_k}")
+                s_d1_ep = _require_paired_counts(s_exps[d1_k], "paired_counts_endpoint", f"{s_key}/{d1_k}")
+
+                h_cmp_ep = paired_sentence_bootstrap_comparison(h_d3_ep, h_d1_ep, n_bootstrap=n_bootstrap, rng_seed=rng_seed)
+                s_cmp_ep = paired_sentence_bootstrap_comparison(s_d3_ep, s_d1_ep, n_bootstrap=n_bootstrap, rng_seed=rng_seed)
+                ds_ep = compute_delta_spike_interaction(h_d3_ep, h_d1_ep, s_d3_ep, s_d1_ep, n_bootstrap=n_bootstrap, rng_seed=rng_seed)
+
+                stat_out["primary_endpoint_comparisons"][f"seed{seed_str}_k{k}_hard_D3_vs_D1"] = h_cmp_ep
+                stat_out["primary_endpoint_comparisons"][f"seed{seed_str}_k{k}_soft_D3_vs_D1"] = s_cmp_ep
+                stat_out["primary_endpoint_delta_spike_interactions"][f"seed{seed_str}_k{k}_D3_vs_D1"] = ds_ep
+
+                # Sync backward-compatible top-level aliases to PRIMARY endpoint results
+                stat_out["controlled_fragmentation_comparisons"][f"seed{seed_str}_k{k}_hard_D3_vs_D1"] = h_cmp_ep
+                stat_out["controlled_fragmentation_comparisons"][f"seed{seed_str}_k{k}_soft_D3_vs_D1"] = s_cmp_ep
+                stat_out["delta_spike_interactions"][f"seed{seed_str}_k{k}_D3_vs_D1"] = ds_ep
+
+                # Baseline Repetition Resistance: (Hard D1_k - D0) - (Soft D1_k - D0) on primary endpoint
+                if "D0_original" in h_exps and "D0_original" in s_exps:
+                    h_d0_ep = _require_paired_counts(h_exps["D0_original"], "paired_counts_endpoint", f"{h_key}/D0_original")
+                    s_d0_ep = _require_paired_counts(s_exps["D0_original"], "paired_counts_endpoint", f"{s_key}/D0_original")
+                    stat_out["baseline_repetition_resistance"][f"seed{seed_str}_k{k}_D1_vs_D0"] = compute_delta_spike_interaction(
+                        h_d1_ep, h_d0_ep, s_d1_ep, s_d0_ep, n_bootstrap=n_bootstrap, rng_seed=rng_seed
                     )
-                    s_cmp = paired_sentence_bootstrap_comparison(
-                        s_exps[d3_k]["paired_counts_first_copy"],
-                        s_exps[d1_k]["paired_counts_first_copy"],
-                        n_bootstrap=n_bootstrap,
-                    )
-                    ds = compute_delta_spike_interaction(
-                        h_exps[d3_k]["paired_counts_first_copy"],
-                        h_exps[d1_k]["paired_counts_first_copy"],
-                        s_exps[d3_k]["paired_counts_first_copy"],
-                        s_exps[d1_k]["paired_counts_first_copy"],
-                        n_bootstrap=n_bootstrap,
-                    )
-                    stat_out["controlled_fragmentation_comparisons"][f"seed{seed_str}_k{k}_hard_D3_vs_D1"] = h_cmp
-                    stat_out["controlled_fragmentation_comparisons"][f"seed{seed_str}_k{k}_soft_D3_vs_D1"] = s_cmp
-                    stat_out["delta_spike_interactions"][f"seed{seed_str}_k{k}_D3_vs_D1"] = ds
+
+                # Sensitivity: first_copy
+                h_d3_fc = _require_paired_counts(h_exps[d3_k], "paired_counts_first_copy", f"{h_key}/{d3_k}")
+                h_d1_fc = _require_paired_counts(h_exps[d1_k], "paired_counts_first_copy", f"{h_key}/{d1_k}")
+                s_d3_fc = _require_paired_counts(s_exps[d3_k], "paired_counts_first_copy", f"{s_key}/{d3_k}")
+                s_d1_fc = _require_paired_counts(s_exps[d1_k], "paired_counts_first_copy", f"{s_key}/{d1_k}")
+
+                stat_out["sensitivity_first_copy_comparisons"][f"seed{seed_str}_k{k}_hard_D3_vs_D1"] = paired_sentence_bootstrap_comparison(
+                    h_d3_fc, h_d1_fc, n_bootstrap=n_bootstrap, rng_seed=rng_seed
+                )
+                stat_out["sensitivity_first_copy_comparisons"][f"seed{seed_str}_k{k}_soft_D3_vs_D1"] = paired_sentence_bootstrap_comparison(
+                    s_d3_fc, s_d1_fc, n_bootstrap=n_bootstrap, rng_seed=rng_seed
+                )
+                stat_out["sensitivity_first_copy_delta_spike_interactions"][f"seed{seed_str}_k{k}_D3_vs_D1"] = compute_delta_spike_interaction(
+                    h_d3_fc, h_d1_fc, s_d3_fc, s_d1_fc, n_bootstrap=n_bootstrap, rng_seed=rng_seed
+                )
+
+        # 2. Heterogeneous D1–D5 comparisons on primary endpoint readout
+        hetero_pairs = [
+            ("D2_vs_D1", "D2_hetero_decay_only", "D1_hetero_repeat"),
+            ("D3_vs_D1", "D3_hetero_decay_current", "D1_hetero_repeat"),
+            ("D3_vs_D4_negctrl", "D3_hetero_decay_current", "D4_hetero_shuffled_negctrl"),
+            ("D3_vs_D5_global_beta", "D3_hetero_decay_current", "D5_hetero_global_beta_ctrl"),
+            ("D4_vs_D1", "D4_hetero_shuffled_negctrl", "D1_hetero_repeat"),
+            ("D5_vs_D1", "D5_hetero_global_beta_ctrl", "D1_hetero_repeat"),
+        ]
+        for label, exp_a, exp_b in hetero_pairs:
+            if exp_a in h_exps and exp_b in h_exps and exp_a in s_exps and exp_b in s_exps:
+                ha = _require_paired_counts(h_exps[exp_a], "paired_counts_endpoint", f"{h_key}/{exp_a}")
+                hb = _require_paired_counts(h_exps[exp_b], "paired_counts_endpoint", f"{h_key}/{exp_b}")
+                sa = _require_paired_counts(s_exps[exp_a], "paired_counts_endpoint", f"{s_key}/{exp_a}")
+                sb = _require_paired_counts(s_exps[exp_b], "paired_counts_endpoint", f"{s_key}/{exp_b}")
+                stat_out["heterogeneous_comparisons"][f"seed{seed_str}_hard_{label}"] = paired_sentence_bootstrap_comparison(
+                    ha, hb, n_bootstrap=n_bootstrap, rng_seed=rng_seed
+                )
+                stat_out["heterogeneous_comparisons"][f"seed{seed_str}_soft_{label}"] = paired_sentence_bootstrap_comparison(
+                    sa, sb, n_bootstrap=n_bootstrap, rng_seed=rng_seed
+                )
+                stat_out["heterogeneous_comparisons"][f"seed{seed_str}_delta_spike_{label}"] = compute_delta_spike_interaction(
+                    ha, hb, sa, sb, n_bootstrap=n_bootstrap, rng_seed=rng_seed
+                )
 
     (out_dir / "statistical_analysis.json").write_text(
         json.dumps(stat_out, indent=2, ensure_ascii=False), encoding="utf-8"
@@ -340,23 +466,23 @@ def generate_summary_csv_and_figures(
 
     # Fig 8, 9, 10: Controlled Artificial Fragmentation (D0-D5), Original vs Normalized, Hard vs Soft Delta_spike
     if ctrl_runs:
-        fig8, ax8 = plt.subplots(figsize=(7, 4.5))
-        fig9, ax9 = plt.subplots(figsize=(7, 4.5))
+        fig8, ax8 = plt.subplots(figsize=(7.5, 4.7))
+        fig9, ax9 = plt.subplots(figsize=(7.5, 4.7))
         for rk, r in sorted(ctrl_runs.items()):
             exps = r["experiments"]
             ks = [1, 2, 3, 4]
-            d1_f1 = [exps["D0_original"]["metrics_first_copy"]["nested_micro_f1"] * 100.0] + [
-                exps[f"D1_repeat_k{k}"]["metrics_first_copy"]["nested_micro_f1"] * 100.0
+            d1_f1 = [exps["D0_original"]["metrics_direction_aware_endpoint"]["nested_micro_f1"] * 100.0] + [
+                exps[f"D1_repeat_k{k}"]["metrics_direction_aware_endpoint"]["nested_micro_f1"] * 100.0
                 for k in (2, 3, 4) if f"D1_repeat_k{k}" in exps
             ]
-            d3_f1 = [exps["D0_original"]["metrics_first_copy"]["nested_micro_f1"] * 100.0] + [
-                exps[f"D3_decay_current_k{k}"]["metrics_first_copy"]["nested_micro_f1"] * 100.0
+            d3_f1 = [exps["D0_original"]["metrics_direction_aware_endpoint"]["nested_micro_f1"] * 100.0] + [
+                exps[f"D3_decay_current_k{k}"]["metrics_direction_aware_endpoint"]["nested_micro_f1"] * 100.0
                 for k in (2, 3, 4) if f"D3_decay_current_k{k}" in exps
             ]
             if len(d1_f1) > 1:
-                ax8.plot(ks[: len(d1_f1)], d1_f1, marker="o", linestyle="--", label=f"{rk} D1 (unnorm)")
+                ax8.plot(ks[: len(d1_f1)], d1_f1, marker="o", linestyle="--", label=f"{rk} D1 (unnorm, endpoint)")
             if len(d3_f1) > 1:
-                ax8.plot(ks[: len(d3_f1)], d3_f1, marker="s", label=f"{rk} D3 (norm)")
+                ax8.plot(ks[: len(d3_f1)], d3_f1, marker="s", label=f"{rk} D3 (norm, endpoint)")
             d1_u = [exps["D0_original"]["neuronal_summary"]["slow_membrane_mean"]] + [
                 exps[f"D1_repeat_k{k}"]["neuronal_summary"]["slow_membrane_mean"]
                 for k in (2, 3, 4) if f"D1_repeat_k{k}" in exps
@@ -369,7 +495,7 @@ def generate_summary_csv_and_figures(
                 ax9.plot(ks[: len(d1_u)], d1_u, marker="o", linestyle="--", label=f"{rk} D1")
             if len(d3_u) > 1:
                 ax9.plot(ks[: len(d3_u)], d3_u, marker="s", label=f"{rk} D3")
-        ax8.set_title("Artificial Expansion k vs Nested Micro-F1 (D0/D1 vs D3)")
+        ax8.set_title("Artificial Expansion k vs Nested Micro-F1 (Primary: Direction-Aware Endpoint)")
         ax8.set_xlabel("Repetition Factor k"); ax8.set_ylabel("Nested Micro-F1 (%)")
         ax8.legend(fontsize=7); ax8.grid(alpha=0.3)
         _save(fig8, "fig08_artificial_expansion_vs_prediction_stability")
@@ -379,18 +505,31 @@ def generate_summary_csv_and_figures(
         ax9.legend(fontsize=7); ax9.grid(alpha=0.3)
         _save(fig9, "fig09_original_vs_normalized_neuronal_dynamics")
 
-        # Fig 10: Delta_spike interaction with 95% CI error bars
-        ds_map = stat_out.get("delta_spike_interactions", {})
-        if ds_map:
-            fig10, ax10 = plt.subplots(figsize=(7, 4.5))
-            labels = sorted(ds_map.keys())
-            vals = [ds_map[k]["delta_spike_pts"] for k in labels]
-            lo = [ds_map[k]["delta_spike_pts"] - ds_map[k]["delta_spike_ci95_pts"][0] for k in labels]
-            hi = [ds_map[k]["delta_spike_ci95_pts"][1] - ds_map[k]["delta_spike_pts"] for k in labels]
-            ax10.errorbar(labels, vals, yerr=[lo, hi], fmt="o", capsize=5)
+        # Fig 10: Delta_spike interaction (PRIMARY endpoint vs SENSITIVITY first_copy, 95% CI)
+        ds_ep_map = stat_out.get("primary_endpoint_delta_spike_interactions", {})
+        ds_fc_map = stat_out.get("sensitivity_first_copy_delta_spike_interactions", {})
+        if ds_ep_map:
+            fig10, ax10 = plt.subplots(figsize=(8.0, 4.7))
+            labels = sorted(ds_ep_map.keys())
+            x_idx = np.arange(len(labels))
+            ep_vals = [ds_ep_map[k]["delta_spike_pts"] for k in labels]
+            ep_lo = [ds_ep_map[k]["delta_spike_pts"] - ds_ep_map[k]["delta_spike_ci95_pts"][0] for k in labels]
+            ep_hi = [ds_ep_map[k]["delta_spike_ci95_pts"][1] - ds_ep_map[k]["delta_spike_pts"] for k in labels]
+            ax10.errorbar(x_idx - 0.12, ep_vals, yerr=[ep_lo, ep_hi], fmt="o", capsize=5, label="Primary: direction_aware_endpoint")
+
+            if ds_fc_map:
+                fc_vals = [ds_fc_map[k]["delta_spike_pts"] for k in labels if k in ds_fc_map]
+                fc_lo = [ds_fc_map[k]["delta_spike_pts"] - ds_fc_map[k]["delta_spike_ci95_pts"][0] for k in labels if k in ds_fc_map]
+                fc_hi = [ds_fc_map[k]["delta_spike_ci95_pts"][1] - ds_fc_map[k]["delta_spike_pts"] for k in labels if k in ds_fc_map]
+                if len(fc_vals) == len(labels):
+                    ax10.errorbar(x_idx + 0.12, fc_vals, yerr=[fc_lo, fc_hi], fmt="s", capsize=5, label="Sensitivity: first_copy")
+
             ax10.axhline(0.0, color="gray", linestyle="--")
-            ax10.set_title("Hard vs Soft ALIF Spike Interaction Effect (Delta_spike, 95% CI)")
+            ax10.set_xticks(x_idx)
+            ax10.set_xticklabels(labels, fontsize=8)
+            ax10.set_title("Hard vs Soft ALIF Interaction (Delta_spike, 95% CI, n_boot=" + str(n_bootstrap) + ")")
             ax10.set_ylabel("Delta_spike (F1 pts)")
+            ax10.legend(fontsize=8)
             ax10.grid(alpha=0.3)
             _save(fig10, "fig10_hard_vs_soft_interaction_effects")
 

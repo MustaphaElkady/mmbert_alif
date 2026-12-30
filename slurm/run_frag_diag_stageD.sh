@@ -19,6 +19,6 @@ mkdir -p "${MPLCONFIGDIR}"
 echo "=== Stage D: Paired/Hierarchical Statistical Aggregation, summary.csv & 10 Figures ==="
 python3 src/eval/fragmentation_diagnostics/run_stage.py \
     --stage D \
-    --n_bootstrap 2000 \
+    --n_bootstrap 5000 \
     --output_dir results/wojood_fragmentation_diagnostics_v1
 echo "=== Stage D Completed ==="
